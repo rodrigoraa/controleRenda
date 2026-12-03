@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   comparePaymentOptions,
   projectDailyBalance,
+  simulatePurchase,
   summarize,
 } from "../src/lib/finance";
 import { collectAttention } from "../src/lib/attention";
@@ -73,6 +74,23 @@ describe("planejamento do dia a dia", () => {
       ["2026-11-11", 95000],
     ]);
     expect(plan.lowest).toEqual({ date: "2026-11-11", balance: -5000 });
+    expect(summarize(state, "2026-11", "2026-11-10")).toMatchObject({
+      closing: 95000,
+      pendingIncome: 160000,
+    });
+    const simulation = simulatePurchase(
+      state,
+      { amount: 5000, method: "account", month: "2026-11", count: 1 },
+      "2026-11-10",
+    );
+    expect(simulation.months[0]).toEqual({
+      month: "2026-11",
+      baseline: 95000,
+      projected: 90000,
+    });
+    expect(
+      collectAttention(state, "2026-11-10").movements.map(({ id }) => id),
+    ).toContain("Atrasada");
   });
 
   it("distingue hoje, após a próxima renda e parcelado respeitando uma reserva", () => {

@@ -1,10 +1,11 @@
 import { Landmark } from "lucide-react";
-import { Alert } from "@mantine/core";
+import { Alert, Button } from "@mantine/core";
 import {
   bankNames,
   isUnassignedBankPurchase,
   type BankAccount,
   type BankResult,
+  type PendingBankPurchase,
 } from "../lib/bank-feed";
 import { dateLabel, money } from "../lib/finance";
 import type { useBankConnections } from "../lib/use-bank-connections";
@@ -37,11 +38,17 @@ function AccountReadout({
   index,
   people,
   onSave,
+  institution,
+  registeredKeys,
+  onRegister,
 }: {
   account: BankAccount;
   index: number;
   people: Person[] | undefined;
   onSave: SaveBankPurchaseOwner;
+  institution: BankResult["institution"];
+  registeredKeys: ReadonlySet<string>;
+  onRegister: (purchase: PendingBankPurchase) => void;
 }) {
   const unidentified =
     account.kind === "credit"
@@ -63,7 +70,7 @@ function AccountReadout({
           <ul>
             {account.transactions.map((transaction, index) => (
               <li
-                key={transaction.purchaseKey ?? `${transaction.date}-${index}`}
+                key={transaction.purchaseKey ?? transaction.transactionKey ?? `${transaction.date}-${index}`}
               >
                 <span>
                   {transaction.description}
@@ -86,6 +93,28 @@ function AccountReadout({
                     onSave={onSave}
                   />
                 )}
+                {transaction.transactionKey && transaction.direction === "DEBIT" && (
+                  registeredKeys.has(transaction.transactionKey) ? (
+                    <small>Registrado no orçamento</small>
+                  ) : (
+                    <Button
+                      variant="default"
+                      className="bank-register"
+                      aria-label={`Registrar no orçamento ${transaction.description}`}
+                      onClick={() => onRegister({
+                        purchaseKey: transaction.transactionKey!,
+                        institution,
+                        method: "account",
+                        date: transaction.date,
+                        amount: transaction.amount,
+                        awaitingBank: transaction.status === "PENDING",
+                        description: transaction.description.slice(0, 120),
+                      })}
+                    >
+                      Registrar no orçamento
+                    </Button>
+                  )
+                )}
               </li>
             ))}
           </ul>
@@ -100,9 +129,13 @@ function AccountReadout({
 export function BankConnections({
   connection: { view, failed, listChanged, assign },
   people,
+  registeredKeys,
+  onRegister,
 }: {
   connection: ReturnType<typeof useBankConnections>;
   people?: Person[];
+  registeredKeys: ReadonlySet<string>;
+  onRegister: (purchase: PendingBankPurchase) => void;
 }) {
   return (
     <section
@@ -160,6 +193,9 @@ export function BankConnections({
                     index={index}
                     people={people}
                     onSave={assign}
+                    institution={bank.institution}
+                    registeredKeys={registeredKeys}
+                    onRegister={onRegister}
                   />
                 ))}
               </section>

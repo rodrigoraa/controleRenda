@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiRequest } from "./api";
-import type { BankOverview, BankPurchaseOwner } from "./bank-feed";
+import type { BankOverview, BankPurchaseOwner, PendingBankPurchase } from "./bank-feed";
 
 const pendingBankReads = new Map<
   string,
@@ -75,6 +75,12 @@ export function useBankConnections(
   const [changedAccount, setChangedAccount] = useState<string | null>(null);
   const [readRequest, requestRead] = useState(0);
   const savedVersion = useRef(0);
+  const refresh = useCallback(() => {
+    if (!accountId) return;
+    invalidateBankRead(accountId);
+    savedVersion.current += 1;
+    requestRead((value) => value + 1);
+  }, [accountId]);
   useEffect(() => {
     if (!accountId || !poll) return;
     let active = true;
@@ -124,10 +130,8 @@ export function useBankConnections(
     const saved = await writePurchaseOwner(accountId, key, owner).catch(
       (error: unknown) => {
         if (!(error instanceof ApiError) || error.status !== 404) throw error;
-        invalidateBankRead(accountId);
-        savedVersion.current += 1;
         setChangedAccount(accountId);
-        requestRead((value) => value + 1);
+        refresh();
         return null;
       },
     );
@@ -138,10 +142,16 @@ export function useBankConnections(
     setResult((current) => {
       if (current?.accountId !== accountId || !current.view?.enabled)
         return current;
+      const updateOwner = (purchase: PendingBankPurchase): PendingBankPurchase =>
+        purchase.purchaseKey === key
+          ? { ...purchase, owner: saved.owner === "other" ? "unknown" : saved.owner }
+          : purchase;
       return {
         ...current,
         view: {
           ...current.view,
+          pendingPurchases: current.view.pendingPurchases?.map(updateOwner),
+          dismissedPurchases: current.view.dismissedPurchases?.map(updateOwner),
           banks: current.view.banks.map((bank) => ({
             ...bank,
             accounts: bank.accounts.map((account) => ({
@@ -165,5 +175,6 @@ export function useBankConnections(
     failed: current?.failed ?? false,
     listChanged: accountId !== undefined && changedAccount === accountId,
     assign,
+    refresh,
   };
 }

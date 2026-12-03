@@ -10,6 +10,8 @@ const date = z
     return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
   });
 const amount = z.number().int().positive().max(100_000_000_000);
+const balance = z.number().int().min(-100_000_000_000).max(100_000_000_000);
+const bankPurchaseKey = z.string().regex(/^[a-f0-9]{64}$/);
 const id = z
   .string()
   .min(1)
@@ -35,6 +37,7 @@ const entry = z
     method: z.enum(["account", "card"]),
     repeat: z.enum(["none", "monthly"]),
     endMonth: month.optional(),
+    bankPurchaseKey: bankPurchaseKey.optional(),
     installment: z
       .object({
         index: z.number().int().min(1).max(120),
@@ -47,6 +50,9 @@ const entry = z
   .refine((e) => e.method !== "card" || e.kind === "expense")
   .refine((e) => e.method !== "account" || e.owner === "me")
   .refine((e) => !e.endMonth || e.endMonth >= monthOf(e.date))
+  .refine((e) => !e.bankPurchaseKey || (
+    e.kind === "expense" && e.repeat === "none" && !e.installment
+  ))
   .refine(
     (e) =>
       !e.installment ||
@@ -54,7 +60,9 @@ const entry = z
         e.repeat === "none" &&
         e.method === "card"),
   );
-const transfer = z.object({ id, month, amount, date }).strict();
+const transfer = z.object({
+  id, month, amount, date, afterBalanceAnchor: z.boolean().optional(),
+}).strict();
 const schema = z
   .object({
     version: z.literal(1),
@@ -69,11 +77,8 @@ const schema = z
     settings: z
       .object({
         initialMonth: month,
-        openingBalance: z
-          .number()
-          .int()
-          .min(-100_000_000_000)
-          .max(100_000_000_000),
+        openingBalance: balance,
+        balanceAnchor: z.object({ date, amount: balance }).strict().optional(),
         invoiceDay: z.number().int().min(1).max(31),
         cardName: z.string().trim().min(1).max(40),
       })
@@ -81,9 +86,13 @@ const schema = z
     entries: z.array(entry).max(10000),
     overrides: z.record(z.string(), z.object(editable).strict()),
     skipped: z.array(z.string()).max(50000),
-    settled: z.record(z.string(), z.object({ date }).strict()),
+    settled: z.record(
+      z.string(),
+      z.object({ date, afterBalanceAnchor: z.boolean().optional() }).strict(),
+    ),
     payments: z.array(transfer).max(10000),
-    reimbursements: z.array(transfer).max(10000),
+    reimbursements: z.array(transfer.extend({ personId: personId.optional() })).max(10000),
+    bankReviewKeys: z.array(bankPurchaseKey).optional(),
   })
   .strict()
   .superRefine((s, ctx) => {
@@ -93,8 +102,15 @@ const schema = z
         message: "Referências ou períodos inconsistentes no backup.",
       });
     const ids = s.entries.map((e) => e.id);
+    if (s.bankReviewKeys && new Set(s.bankReviewKeys).size !== s.bankReviewKeys.length)
+      issue();
     const people = s.people ?? [];
     const peopleIds = new Set(people.map((person) => person.id));
+    const linkedKeys = s.entries.flatMap((e) => e.bankPurchaseKey ? [e.bankPurchaseKey] : []);
+    if (
+      new Set(linkedKeys).size !== linkedKeys.length ||
+      s.reimbursements.some((t) => t.personId && !peopleIds.has(t.personId))
+    ) issue();
     const names = people.map((person) =>
       person.name
         .normalize("NFKC")

@@ -198,22 +198,21 @@ export function FinancialOverview({
     cashAccounts.every(
       ({ cashFlow }) => cashFlow && cashFlow.from <= `${currentMonth}-01`,
     );
-  const movements = bankCashCoverage
+  const bankMovements = bankCashCoverage
     ? cashAccounts.reduce(
         (totals, { cashFlow }) => {
           for (const [date, amounts] of Object.entries(cashFlow!.days)) {
             if (monthOf(date) !== currentMonth || date > lastCashDay) continue;
             totals.inflows += amounts.inflows;
             totals.outflows += amounts.outflows;
+            totals.transferInflows += amounts.transfers?.inflows ?? 0;
+            totals.transferOutflows += amounts.transfers?.outflows ?? 0;
           }
           return totals;
         },
-        { inflows: 0, outflows: 0 },
+        { inflows: 0, outflows: 0, transferInflows: 0, transferOutflows: 0 },
       )
-    : {
-        inflows: currentSummary.confirmedInflows,
-        outflows: currentSummary.confirmedOutflows,
-      };
+    : null;
 
   const invoice = summary.invoice;
   const showBankCards = bankRead?.enabled && bankRead.status === "ready";
@@ -295,6 +294,24 @@ export function FinancialOverview({
         </div>
 
         <div className="fo-all-cards-grid">
+          <section aria-labelledby="fo-manual-account" className="fo-card-box debit">
+            <div className="fo-card-box-body">
+              <h3 id="fo-manual-account" className="fo-card-title">
+                Conta manual
+              </h3>
+            </div>
+            <div className="fo-card-box-amount">
+              <span className="fo-amount-tag">Saldo disponível hoje</span>
+              <strong className={`fo-card-value ${currentSummary.available < 0 ? "expense" : "positive"}`}>
+                {money(currentSummary.available)}
+              </strong>
+            </div>
+            <div className="fo-card-box-action">
+              <UnstyledButton className="text-button" onClick={onBalance}>
+                Ajustar saldo da conta manual
+              </UnstyledButton>
+            </div>
+          </section>
           <section
             aria-labelledby="fo-card"
             className="fo-card-box credit"
@@ -560,35 +577,54 @@ export function FinancialOverview({
               </UnstyledButton>
             </div>
           </section>
-          <div className="fo-next-tile income">
-            <span className="fo-next-label">
-              <ArrowDownLeft size={16} aria-hidden="true" /> Já entrou
+          <div className="fo-next-tile income" role="group" aria-labelledby="fo-confirmed-inflows">
+            <span className="fo-next-label" id="fo-confirmed-inflows">
+              <ArrowDownLeft size={16} aria-hidden="true" /> Entradas confirmadas no orçamento
             </span>
-            <strong className="fo-next-amount positive">{money(movements.inflows)}</strong>
+            <strong className="fo-next-amount positive">{money(currentSummary.confirmedInflows)}</strong>
           </div>
-          <div className="fo-next-tile expense">
-            <span className="fo-next-label">
-              <ArrowUpRight size={16} aria-hidden="true" /> Já saiu
+          <div className="fo-next-tile expense" role="group" aria-labelledby="fo-confirmed-outflows">
+            <span className="fo-next-label" id="fo-confirmed-outflows">
+              <ArrowUpRight size={16} aria-hidden="true" /> Saídas confirmadas no orçamento
             </span>
-            <strong className="fo-next-amount negative">{money(movements.outflows)}</strong>
+            <strong className="fo-next-amount negative">{money(currentSummary.confirmedOutflows)}</strong>
           </div>
         </div>
         <div className="fo-period-note">
-          {bankCashCoverage ? (
-            <p>Movimentações bancárias até {dateLabel(lastCashDay)}, incluindo transferências entre contas.</p>
-          ) : (
-            <>
-              <p>
-                {bankRead?.enabled && "Extrato bancário incompleto para o mês atual. "}
-                Entradas e saídas confirmadas no orçamento.
-              </p>
-              <UnstyledButton className="text-button" onClick={onEntries}>
-                Ver lançamentos <ArrowRight size={16} />
-              </UnstyledButton>
-            </>
+          {bankRead?.enabled && !bankMovements && (
+            <p>Extrato bancário incompleto para o mês atual.</p>
           )}
+          <UnstyledButton className="text-button" onClick={onEntries}>
+            Ver lançamentos <ArrowRight size={16} />
+          </UnstyledButton>
         </div>
       </section>
+
+      {bankMovements && (
+        <section className="panel fo-forecast-next-month" aria-labelledby="fo-bank-movements">
+          <div className="fo-next-month-header">
+            <div>
+              <h2 id="fo-bank-movements">Movimentações nas contas conectadas</h2>
+              <p>Extratos do mês atual até {dateLabel(lastCashDay)}</p>
+            </div>
+          </div>
+          <div className="fo-next-month-metrics-grid">
+            <div className="fo-next-tile income">
+              <span className="fo-next-label">Outras entradas</span>
+              <strong className="fo-next-amount positive">{money(bankMovements.inflows)}</strong>
+            </div>
+            <div className="fo-next-tile expense">
+              <span className="fo-next-label">Outras saídas</span>
+              <strong className="fo-next-amount negative">{money(bankMovements.outflows)}</strong>
+            </div>
+            <div className="fo-next-tile total" role="group" aria-labelledby="fo-bank-transfers">
+              <span className="fo-next-label" id="fo-bank-transfers">Pix e transferências</span>
+              <small>Recebidos {money(bankMovements.transferInflows)}</small>
+              <small>Enviados {money(bankMovements.transferOutflows)}</small>
+            </div>
+          </div>
+        </section>
+      )}
 
       <section
         className="panel fo-forecast-next-month"

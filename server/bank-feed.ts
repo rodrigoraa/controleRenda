@@ -6,11 +6,26 @@ import type {
   BankOverview,
   BankResult,
   Institution,
+  PendingBankPurchase,
 } from "../src/lib/bank-feed";
 
 const provider = "https://api.pluggy.ai";
 const refreshMs = 15 * 60_000;
 const maxAgeMs = 2 * refreshMs;
+const nonPurchaseCardOperations = new Set([
+  "PAGAMENTO",
+  "PAGAMENTO_FATURA",
+  "TARIFA",
+  "OPERACOES_CREDITO_CONTRATADAS_CARTAO",
+  "ESTORNO",
+  "CASHBACK",
+]);
+const transferOperations = new Set([
+  "PIX",
+  "TED",
+  "DOC",
+  "TRANSFERENCIA_MESMA_INSTITUICAO",
+]);
 const uuid = z.uuid();
 const targets = [
   { institution: "nubank", kind: "ALL", variable: "PLUGGY_NUBANK_ITEM_ID" },
@@ -79,6 +94,7 @@ const transactionSchema = z.object({
   type: z.enum(["CREDIT", "DEBIT"]),
   status: z.enum(["POSTED", "PENDING"]).nullish(),
   currencyCode: z.string(),
+  operationType: z.string().nullish(),
   creditCardMetadata: z
     .object({
       billId: z.string().min(1).nullish(),
@@ -145,7 +161,10 @@ async function readTransactions(
   apiKey: string,
   signal: AbortSignal,
 ) {
-  const transactions = new Map<string, BankAccount["transactions"][number]>();
+  const transactions = new Map<string, {
+    transaction: BankAccount["transactions"][number];
+    transfer: boolean;
+  }>();
   const cursors = new Set<string>();
   let after: string | undefined;
   let limited = false;
@@ -176,24 +195,32 @@ async function readTransactions(
         continue;
       }
       if (date < dateFrom) continue;
-      transactions.set(value.id, {
+      const isPurchase = value.type === "DEBIT" && amount !== 0 && (
+        kind === "BANK"
+          ? value.operationType === "CARTAO"
+          : !nonPurchaseCardOperations.has(value.operationType ?? "") &&
+            !value.creditCardMetadata?.feeType &&
+            !value.creditCardMetadata?.otherCreditsType
+      );
+      const canRegister = value.type === "DEBIT" &&
+        amount !== 0 && Math.abs(amount) <= 100_000_000_000;
+      const key = isPurchase || (kind === "BANK" && canRegister)
+        ? createHash("sha256").update(`${accountId}:${value.id}`).digest("hex")
+        : undefined;
+      const transaction = {
         date,
         description: value.description.trim().slice(0, 160) || "Movimentação",
         amount: Math.abs(amount),
         direction: value.type,
         status: value.status ?? null,
-        ...(kind === "CREDIT" &&
-          value.type === "DEBIT" &&
-          !value.creditCardMetadata?.feeType &&
-          !value.creditCardMetadata?.otherCreditsType &&
-          amount !== 0 && {
-            purchaseKey: createHash("sha256")
-              .update(`${accountId}:${value.id}`)
-              .digest("hex"),
-            ...(value.creditCardMetadata?.billId && {
-              billKey: billKey(accountId, value.creditCardMetadata.billId),
-            }),
+        ...(key && (isPurchase ? { purchaseKey: key } : { transactionKey: key })),
+        ...(isPurchase && kind === "CREDIT" && value.creditCardMetadata?.billId && {
+          billKey: billKey(accountId, value.creditCardMetadata.billId),
           }),
+      };
+      transactions.set(value.id, {
+        transaction,
+        transfer: kind === "BANK" && transferOperations.has(value.operationType ?? ""),
       });
     }
     if (!result.next) break;
@@ -206,17 +233,33 @@ async function readTransactions(
     cursors.add(cursor);
     after = cursor;
   }
-  const rows = [...transactions.values()];
   const days: NonNullable<BankAccount["cashFlow"]>["days"] = {};
   if (kind === "BANK" && !limited) {
-    for (const transaction of rows) {
+    for (const { transaction, transfer } of transactions.values()) {
       if (transaction.status === "PENDING") continue;
       const day = (days[transaction.date] ??= { inflows: 0, outflows: 0 });
-      if (transaction.direction === "CREDIT") day.inflows += transaction.amount;
-      else day.outflows += transaction.amount;
+      const totals = transfer
+        ? (day.transfers ??= { inflows: 0, outflows: 0 })
+        : day;
+      if (transaction.direction === "CREDIT") totals.inflows += transaction.amount;
+      else totals.outflows += transaction.amount;
     }
   }
+  const rows = [...transactions.values()].map(({ transaction }) => transaction);
   return {
+    purchases: rows.flatMap(({ purchaseKey, billKey, date, description, amount, status }) =>
+      purchaseKey && amount <= 100_000_000_000
+        ? [{
+            purchaseKey,
+            date,
+            description: description.slice(0, 120),
+            amount,
+            method: kind === "CREDIT" ? "card" as const : "account" as const,
+            billKey,
+            ...(kind === "BANK" && status === "PENDING" ? { awaitingBank: true } : {}),
+          }]
+        : [],
+    ),
     rows: rows.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 25),
     limited,
     cashFlow:
@@ -252,16 +295,17 @@ async function readBills(
           ]
         : [];
     })
-    .sort((a, b) => b.due.localeCompare(a.due))
-    .slice(0, 3);
+    .sort((a, b) => b.due.localeCompare(a.due));
 }
+
+type BankRead = BankResult & { purchases?: PendingBankPurchase[] };
 
 async function readBank(
   target: Target,
   apiKey: string,
   signal: AbortSignal,
   now: Date,
-): Promise<BankResult> {
+): Promise<BankRead> {
   const base = {
     institution: target.institution,
     providerUpdatedAt: null,
@@ -307,14 +351,18 @@ async function readBank(
     if (!accounts.length) return { ...base, status: "empty" };
     const from = addDays(now.toISOString().slice(0, 10), -31);
     const data = await Promise.all(
-      accounts.slice(0, 6).map(async (account): Promise<BankAccount> => {
+      accounts.slice(0, 6).map(async (account) => {
         const [tx, bills] = await Promise.allSettled([
           readTransactions(account.id, account.type, from, apiKey, signal),
           account.type === "CREDIT"
             ? readBills(account.id, apiKey, signal)
             : Promise.resolve([]),
         ]);
-        return {
+        const allBills = bills.status === "fulfilled" ? bills.value : [];
+        const dueDates = new Map(allBills.flatMap(({ billKey, due }) =>
+          billKey ? [[billKey, due] as const] : [],
+        ));
+        const summary: BankAccount = {
           kind:
             account.type === "CREDIT"
               ? "credit"
@@ -325,23 +373,33 @@ async function readBank(
             account.type === "BANK" ? amountInCents(account.balance) : null,
           transactions: tx.status === "fulfilled" ? tx.value.rows : [],
           cashFlow: tx.status === "fulfilled" ? tx.value.cashFlow : undefined,
-          bills: bills.status === "fulfilled" ? bills.value : [],
+          bills: allBills.slice(0, 3),
           limited:
             tx.status === "rejected" ||
             tx.value.limited ||
             bills.status === "rejected",
         };
+        const purchases = tx.status === "fulfilled"
+          ? tx.value.purchases.map(({ billKey, ...purchase }) => {
+              const invoiceDate = billKey && dueDates.get(billKey);
+              return { ...purchase, ...(invoiceDate && { invoiceDate }) };
+            })
+          : [];
+        return { summary, purchases };
       }),
     );
     const partial =
       item.status === "PARTIAL_SUCCESS" ||
-      data.some((account) => account.limited) ||
+      data.some(({ summary }) => summary.limited) ||
       accounts.length > data.length ||
       (result.total ?? 0) > result.results.length;
     return {
       ...base,
       providerUpdatedAt: isoTimestamp(item.lastUpdatedAt),
-      accounts: data,
+      accounts: data.map(({ summary }) => summary),
+      purchases: data.flatMap(({ purchases }) =>
+        purchases.map((purchase) => ({ ...purchase, institution: target.institution })),
+      ),
       status: partial ? "partial" : "ready",
     };
   } catch {
@@ -349,7 +407,10 @@ async function readBank(
   }
 }
 
-export function createBankFeed(config: BankConfig) {
+export function createBankFeed(
+  config: BankConfig,
+  recordPurchases?: (purchases: PendingBankPurchase[]) => Promise<void>,
+) {
   let snapshot: Extract<BankOverview, { enabled: true }> = {
     enabled: true,
     status: "loading",
@@ -364,7 +425,7 @@ export function createBankFeed(config: BankConfig) {
     if (pending) return pending;
     if (lifetime.signal.aborted) return Promise.resolve();
     pending = (async () => {
-      let banks: BankResult[];
+      let banks: BankRead[];
       const signal = AbortSignal.any([
         lifetime.signal,
         AbortSignal.timeout(40_000),
@@ -389,13 +450,24 @@ export function createBankFeed(config: BankConfig) {
           accounts: [],
         }));
       }
-      if (!lifetime.signal.aborted)
-        snapshot = {
-          enabled: true,
-          status: "ready",
-          checkedAt: new Date().toISOString(),
-          banks,
-        };
+      if (lifetime.signal.aborted) return;
+      const purchases = banks.flatMap((bank) => bank.purchases ?? []);
+      const visibleBanks = banks.map(({ purchases: _purchases, ...bank }) => bank);
+      try {
+        if (purchases.length) await recordPurchases?.(purchases);
+      } catch {
+        console.error("Não foi possível guardar as compras dos bancos para registro manual.");
+        for (const bank of visibleBanks) {
+          if (bank.status === "ready") bank.status = "partial";
+        }
+      }
+      if (lifetime.signal.aborted) return;
+      snapshot = {
+        enabled: true,
+        status: "ready",
+        checkedAt: new Date().toISOString(),
+        banks: visibleBanks,
+      };
     })().finally(() => {
       pending = undefined;
     });

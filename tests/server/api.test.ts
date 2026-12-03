@@ -8,6 +8,9 @@ import { hashPassword, tokenHash } from "../../server/security";
 import { createDemo } from "../../src/lib/demo";
 import { readConfig } from "../../server/config";
 import type { BankOverview } from "../../src/lib/bank-feed";
+import { recordBankPurchases } from "../../server/bank-purchase-queue";
+import { deleteOccurrence } from "../../src/lib/entry-editing";
+import { occurrences } from "../../src/lib/finance";
 const url = process.env.TEST_DATABASE_URL;
 if (!url)
   throw new Error(
@@ -143,7 +146,86 @@ it("expõe a consulta bancária apenas ao titular autenticado da configuração"
   });
   expect(result.statusCode).toBe(200);
   expect(result.headers["cache-control"]).toBe("no-store");
-  expect(result.json()).toEqual(ownerView);
+  expect(result.json()).toEqual({
+    ...ownerView,
+    pendingPurchases: [],
+    dismissedPurchases: [],
+  });
+});
+
+it("preserva a fila fora do extrato e oculta uma compra só após salvar sua revisão", async () => {
+  await app.close();
+  const account = await freshAccount();
+  const purchase = {
+    purchaseKey: "c".repeat(64),
+    institution: "bb",
+    method: "account",
+    date: "2026-11-09",
+    description: "Padaria",
+    amount: 1500,
+  } as const;
+  const credit = {
+    ...purchase,
+    purchaseKey: "d".repeat(64),
+    method: "card",
+    date: "2026-10-31",
+    invoiceDate: "2026-11-10",
+  } as const;
+  await recordBankPurchases(pool, account.email, [purchase, purchase]);
+  await recordBankPurchases(pool, account.email, [{ ...purchase, awaitingBank: true }, credit]);
+  app = await createServer(config, pool, {
+    async refresh() {},
+    start() {},
+    stop() {},
+    forUser: (address) => address === account.email
+      ? { enabled: true, status: "ready", checkedAt: null, banks: [] }
+      : { enabled: false },
+  });
+  const cookie = await login(account.email);
+  const headers = accountHeaders(cookie, account.id);
+  async function bankView() {
+    const response = await app.inject({ url: "/api/banks", headers });
+    expect(response.statusCode).toBe(200);
+    return response.json();
+  }
+  expect((await bankView()).pendingPurchases).toEqual([{ ...purchase, awaitingBank: true }, credit]);
+  await recordBankPurchases(pool, account.email, [{ ...purchase, amount: 1600 }]);
+  expect((await bankView()).pendingPurchases).toEqual([{ ...purchase, amount: 1600 }, credit]);
+  const { state, revision } = await repo.readBudget(account.id);
+  const payload = { state: { ...state, bankReviewKeys: [purchase.purchaseKey] }, revision };
+  const response = await app.inject({ method: "PUT", url: "/api/budget", headers, payload });
+  expect(response.statusCode).toBe(200);
+  expect((await repo.readBudget(account.id)).state.bankReviewKeys).toEqual([purchase.purchaseKey]);
+  expect((await bankView()).pendingPurchases).toEqual([credit]);
+  expect((await bankView()).dismissedPurchases).toEqual([{ ...purchase, amount: 1600 }]);
+
+  const dismissed = await repo.readBudget(account.id);
+  const next = dismissed.state;
+  next.bankReviewKeys = [];
+  next.settings.balanceAnchor = { date: "2026-11-09", amount: 90000 };
+  next.people = [{ id: "person_ana", name: "Ana" }];
+  next.reimbursements = [{
+    id: "repasse-ana", personId: "person_ana", month: "2026-11", date: "2026-11-09", amount: 2500,
+    afterBalanceAnchor: true,
+  }];
+  next.settled["debit:2026-11"] = { date: purchase.date, afterBalanceAnchor: true };
+  next.entries = [{
+    id: "debit",
+    bankPurchaseKey: purchase.purchaseKey,
+    kind: "expense", owner: "me", method: "account", repeat: "none", category: "Outros",
+    description: purchase.description, date: purchase.date, amount: 1600,
+  }];
+  await repo.saveBudget(account.id, next, dismissed.revision);
+  const registered = await repo.readBudget(account.id);
+  expect(registered.state.settings.balanceAnchor).toEqual(next.settings.balanceAnchor);
+  expect(registered.state.reimbursements).toEqual(next.reimbursements);
+  expect(registered.state.entries).toEqual(next.entries);
+  expect(registered.state.settled).toEqual(next.settled);
+  expect((await bankView()).pendingPurchases).toEqual([credit]);
+
+  const [entry] = occurrences(registered.state, "2026-11");
+  await repo.saveBudget(account.id, deleteOccurrence(registered.state, entry, "single"), registered.revision);
+  expect((await bankView()).pendingPurchases).toEqual([{ ...purchase, amount: 1600 }, credit]);
 });
 it("guarda quem fez a compra conectada sem alterar o orçamento e rejeita outra sessão ou compra", async () => {
   const key = "a".repeat(64);

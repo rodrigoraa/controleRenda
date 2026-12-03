@@ -142,7 +142,7 @@ export function PurchaseSimulator({
   const result = useMemo(
     () =>
       scenario && {
-        monthly: simulatePurchase(state, scenario, currentMonth),
+        monthly: simulatePurchase(state, scenario, today),
         comparison:
           scenario.comparison &&
           comparePaymentOptions(state, {
@@ -153,7 +153,7 @@ export function PurchaseSimulator({
             firstInvoice: scenario.comparison.firstInvoice,
           }),
       },
-    [state, scenario, currentMonth, today],
+    [state, scenario, today],
   );
   const negative =
     result?.monthly.months.find(

@@ -53,11 +53,20 @@ export class PostgresRepository {
       const state: State = {
         version: 1,
         ...(people.rowCount ? { people: people.rows } : {}),
+        ...(budget.bank_review_keys?.length
+          ? { bankReviewKeys: budget.bank_review_keys }
+          : {}),
         settings: {
           initialMonth: budget.initial_month,
           openingBalance: Number(budget.opening_balance),
           invoiceDay: budget.invoice_day,
           cardName: budget.card_name,
+          ...(budget.balance_anchor_date ? {
+            balanceAnchor: {
+              date: budget.balance_anchor_date,
+              amount: Number(budget.balance_anchor_amount),
+            },
+          } : {}),
         },
         entries: entries.rows.map((e) => ({
           id: e.id,
@@ -69,6 +78,7 @@ export class PostgresRepository {
           owner: e.owner,
           category: e.category,
           repeat: e.repeat,
+          ...(e.bank_purchase_key ? { bankPurchaseKey: e.bank_purchase_key } : {}),
           ...(e.end_month ? { endMonth: e.end_month } : {}),
           ...(e.installment_index
             ? {
@@ -95,7 +105,10 @@ export class PostgresRepository {
         settled: Object.fromEntries(
           settled.rows.map((e) => [
             `${e.entry_id}:${e.month}`,
-            { date: e.settled_on },
+            {
+              date: e.settled_on,
+              ...(e.after_balance_anchor ? { afterBalanceAnchor: true } : {}),
+            },
           ]),
         ),
         payments: payments.rows.map((e) => ({
@@ -103,12 +116,15 @@ export class PostgresRepository {
           month: e.invoice_month,
           amount: Number(e.amount),
           date: e.occurred_on,
+          ...(e.after_balance_anchor ? { afterBalanceAnchor: true } : {}),
         })),
         reimbursements: reimbursements.rows.map((e) => ({
           id: e.id,
           month: e.invoice_month,
           amount: Number(e.amount),
           date: e.occurred_on,
+          ...(e.after_balance_anchor ? { afterBalanceAnchor: true } : {}),
+          ...(e.person_id ? { personId: e.person_id } : {}),
         })),
       };
       const validated = parseBackup(JSON.stringify(state));
@@ -131,7 +147,11 @@ export class PostgresRepository {
     try {
       await client.query("BEGIN");
       const changed = await client.query(
-        "UPDATE budgets SET initial_month=$3,opening_balance=$4,invoice_day=$5,card_name=$6,revision=revision+1,updated_at=now() WHERE user_id=$1 AND revision=$2 RETURNING id,revision",
+        `UPDATE budgets
+         SET initial_month=$3,opening_balance=$4,invoice_day=$5,card_name=$6,
+             bank_review_keys=$7,balance_anchor_date=$8,balance_anchor_amount=$9,
+             revision=revision+1,updated_at=now()
+         WHERE user_id=$1 AND revision=$2 RETURNING id,revision`,
         [
           userId,
           revision,
@@ -139,6 +159,9 @@ export class PostgresRepository {
           state.settings.openingBalance,
           state.settings.invoiceDay,
           state.settings.cardName,
+          state.bankReviewKeys ?? [],
+          state.settings.balanceAnchor?.date ?? null,
+          state.settings.balanceAnchor?.amount ?? null,
         ],
       );
       if (!changed.rowCount) {
@@ -163,9 +186,9 @@ export class PostgresRepository {
       ]);
       await client.query("DELETE FROM reimbursements WHERE budget_id=$1", [id]);
       await client.query(
-        `INSERT INTO entries(budget_id,id,description,amount,due_date,kind,method,owner,category,repeat,end_month,installment_index,installment_total,installment_group)
-    SELECT $1,x.id,x.description,x.amount,x.due_date,x.kind,x.method,x.owner,x.category,x.repeat,x.end_month,x.installment_index,x.installment_total,x.installment_group
-    FROM jsonb_to_recordset($2::jsonb) AS x(id text,description text,amount bigint,due_date date,kind text,method text,owner text,category text,repeat text,end_month text,installment_index smallint,installment_total smallint,installment_group text)`,
+        `INSERT INTO entries(budget_id,id,description,amount,due_date,kind,method,owner,category,repeat,end_month,installment_index,installment_total,installment_group,bank_purchase_key)
+    SELECT $1,x.id,x.description,x.amount,x.due_date,x.kind,x.method,x.owner,x.category,x.repeat,x.end_month,x.installment_index,x.installment_total,x.installment_group,x.bank_purchase_key
+    FROM jsonb_to_recordset($2::jsonb) AS x(id text,description text,amount bigint,due_date date,kind text,method text,owner text,category text,repeat text,end_month text,installment_index smallint,installment_total smallint,installment_group text,bank_purchase_key text)`,
         [
           id,
           JSON.stringify(
@@ -183,6 +206,7 @@ export class PostgresRepository {
               installment_index: e.installment?.index,
               installment_total: e.installment?.total,
               installment_group: e.installment?.group,
+              bank_purchase_key: e.bankPurchaseKey,
             })),
           ),
         ],
@@ -204,13 +228,16 @@ export class PostgresRepository {
         [id, JSON.stringify(state.skipped.map(keyParts))],
       );
       await client.query(
-        `INSERT INTO settled_occurrences(budget_id,entry_id,month,settled_on) SELECT $1,x.entry_id,x.month,x.settled_on FROM jsonb_to_recordset($2::jsonb) AS x(entry_id text,month text,settled_on date)`,
+        `INSERT INTO settled_occurrences(budget_id,entry_id,month,settled_on,after_balance_anchor)
+         SELECT $1,x.entry_id,x.month,x.settled_on,x.after_balance_anchor
+         FROM jsonb_to_recordset($2::jsonb) AS x(entry_id text,month text,settled_on date,after_balance_anchor boolean)`,
         [
           id,
           JSON.stringify(
             Object.entries(state.settled).map(([key, value]) => ({
               ...keyParts(key),
               settled_on: value.date,
+              after_balance_anchor: value.afterBalanceAnchor ?? false,
             })),
           ),
         ],
@@ -220,8 +247,12 @@ export class PostgresRepository {
         ["invoice_payments", state.payments],
         ["reimbursements", state.reimbursements],
       ] as const) {
+        const personColumn = table === "reimbursements" ? ",person_id" : "";
+        const personValue = table === "reimbursements" ? ",x.person_id" : "";
         await client.query(
-          `INSERT INTO ${table}(budget_id,id,invoice_month,amount,occurred_on) SELECT $1,x.id,x.invoice_month,x.amount,x.occurred_on FROM jsonb_to_recordset($2::jsonb) AS x(id text,invoice_month text,amount bigint,occurred_on date)`,
+          `INSERT INTO ${table}(budget_id,id,invoice_month,amount,occurred_on,after_balance_anchor${personColumn})
+           SELECT $1,x.id,x.invoice_month,x.amount,x.occurred_on,x.after_balance_anchor${personValue}
+           FROM jsonb_to_recordset($2::jsonb) AS x(id text,invoice_month text,amount bigint,occurred_on date,after_balance_anchor boolean,person_id text)`,
           [
             id,
             JSON.stringify(
@@ -230,6 +261,8 @@ export class PostgresRepository {
                 invoice_month: t.month,
                 amount: t.amount,
                 occurred_on: t.date,
+                after_balance_anchor: t.afterBalanceAnchor ?? false,
+                person_id: t.personId,
               })),
             ),
           ],

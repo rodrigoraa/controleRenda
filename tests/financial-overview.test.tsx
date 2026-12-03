@@ -170,9 +170,24 @@ it("mostra débito e crédito do mesmo banco juntos quando há um de cada", asyn
     banks: [{
       institution: "nubank",
       status: "ready",
-      providerUpdatedAt: null,
+      providerUpdatedAt: "2026-11-10T15:00:00Z",
       accounts: [
-        { ...common, kind: "checking", balance: 144, bills: [] },
+        {
+          ...common,
+          kind: "checking",
+          balance: 144,
+          bills: [],
+          cashFlow: {
+            from: "2026-11-01",
+            days: {
+              "2026-11-07": {
+                inflows: 12000,
+                outflows: 1000,
+                transfers: { inflows: 3000, outflows: 4000 },
+              },
+            },
+          },
+        },
         {
           ...common,
           kind: "credit",
@@ -183,7 +198,21 @@ it("mostra débito e crédito do mesmo banco juntos quando há um de cada", asyn
     }],
   };
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(view)));
-  const initial = { state: createEmptyState("2026-11"), snapshot: "0", error: null };
+  const state = createEmptyState("2026-11");
+  state.settings.openingBalance = 25870;
+  state.entries = [{
+    id: "rent",
+    description: "Aluguel",
+    category: "Outros",
+    date: "2026-11-08",
+    kind: "expense",
+    method: "account",
+    owner: "me",
+    repeat: "none",
+    amount: 20000,
+  }];
+  state.settled["rent:2026-11"] = { date: "2026-11-08" };
+  const initial = { state, snapshot: "0", error: null };
   const user = userEvent.setup();
   render(
     <App
@@ -201,9 +230,22 @@ it("mostra débito e crédito do mesmo banco juntos quando há um de cada", asyn
   expect(nubank).toHaveTextContent("R$ 1,44");
   expect(nubank).toHaveTextContent("CRÉDITO");
   expect(nubank).toHaveTextContent("R$ 425,03");
+  const manual = screen.getByRole("region", { name: "Conta manual" });
+  expect(manual).toHaveTextContent("R$ 58,70");
+  expect(manual).not.toHaveTextContent("R$ 1,44");
   expect(screen.queryByRole("region", { name: "Nubank (Conta corrente)" })).toBeNull();
+
+  const confirmed = screen.getByRole("group", { name: "Saídas confirmadas no orçamento" });
+  expect(confirmed).toHaveTextContent("R$ 200,00");
+  const bankMovements = screen.getByRole("region", { name: "Movimentações nas contas conectadas" });
+  expect(bankMovements).toHaveTextContent("R$ 120,00");
+  expect(bankMovements).toHaveTextContent("R$ 10,00");
+  const transfers = within(bankMovements).getByRole("group", { name: "Pix e transferências" });
+  expect(transfers).toHaveTextContent("R$ 30,00");
+  expect(transfers).toHaveTextContent("R$ 40,00");
 
   await user.click(screen.getByRole("button", { name: "Próximo mês" }));
   expect(nubank).toHaveTextContent("R$ 1,44");
   expect(nubank).toHaveTextContent("Sem fatura no mês");
+  expect(manual).toHaveTextContent("R$ 58,70");
 });

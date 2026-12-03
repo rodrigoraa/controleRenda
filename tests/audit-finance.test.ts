@@ -113,7 +113,7 @@ describe("cenários financeiros conferidos na auditoria", () => {
     });
   });
 
-  it("leva somente as parcelas efetivamente transferidas para dezembro e mantém o restante em novembro", () => {
+  it("prevê somente o repasse confirmado e mantém o restante vencido em novembro", () => {
     const s = state();
     s.entries = [
       entry({ id: "mother", method: "card", owner: "mother", amount: 80000 }),
@@ -130,24 +130,73 @@ describe("cenários financeiros conferidos na auditoria", () => {
     expect(summarize(s, "2026-11", "2026-12-09")).toMatchObject({
       available: 80000,
       starting: 100000,
-      inflows: 50000,
+      inflows: 0,
       outflows: 50000,
-      closing: 100000,
-      nextClosing: 80000,
+      closing: 50000,
+      nextClosing: 30000,
       personalExpenses: 20000,
       pendingIncome: 50000,
       pendingExpenses: 50000,
     });
     expect(summarize(s, "2026-12", "2026-12-09")).toMatchObject({
       available: 80000,
-      starting: 100000,
+      starting: 50000,
       inflows: 30000,
       outflows: 50000,
       monthlyChange: -20000,
-      closing: 80000,
-      nextClosing: 80000,
+      closing: 30000,
+      nextClosing: 30000,
       income: 0,
       personalExpenses: 0,
+    });
+  });
+
+  it("aplica cada repasse à pessoa da fatura, preservando o histórico sem compras", () => {
+    const s = state();
+    s.people = [
+      { id: "person_friend", name: "Amigo" },
+      { id: "person_other", name: "Outra pessoa" },
+    ];
+    s.entries = [
+      entry({
+        id: "friend",
+        method: "card",
+        owner: "person_friend",
+        amount: 30000,
+      }),
+      entry({ id: "mother", method: "card", owner: "mother", amount: 40000 }),
+    ];
+    s.reimbursements = [
+      { id: "mother", month: "2026-11", amount: 10000, date: "2026-11-07" },
+      {
+        id: "friend",
+        month: "2026-11",
+        amount: 15000,
+        date: "2026-11-08",
+        personId: "person_friend",
+      },
+      {
+        id: "other",
+        month: "2026-11",
+        amount: 2000,
+        date: "2026-11-08",
+        personId: "person_other",
+      },
+    ];
+
+    expect(invoice(s, "2026-11")).toMatchObject({
+      received: 10000,
+      toReceive: 30000,
+      otherParts: [
+        { owner: "person_friend", amount: 30000, received: 15000, toReceive: 15000 },
+        { owner: "person_other", amount: 0, received: 2000, toReceive: 0 },
+      ],
+    });
+    expect(summarize(s, "2026-11", "2026-11-09")).toMatchObject({
+      available: 127000,
+      confirmedInflows: 27000,
+      pendingIncome: 30000,
+      closing: 87000,
     });
   });
 

@@ -40,6 +40,7 @@ import {
 import {
   addMonths,
   dateInMonth,
+  dateLabel,
   invoice,
   localDate,
   money,
@@ -55,7 +56,10 @@ import { parseBackup, serializeBackup } from "./lib/validation";
 import { BudgetConflictError, type BudgetPersistence } from "./lib/persistence";
 import { AccountPanel } from "./components/AccountPanel";
 import { BankConnections } from "./components/BankConnections";
-import { unassignedBankPurchases } from "./lib/bank-feed";
+import {
+  unassignedBankPurchases,
+  type PendingBankPurchase,
+} from "./lib/bank-feed";
 import { useBankConnections } from "./lib/use-bank-connections";
 import type { AuthUser } from "./lib/api";
 import { createDemo } from "./lib/demo";
@@ -76,7 +80,7 @@ import { ThemeToggle } from "./ui/theme";
 import { DeleteEntryDialog } from "./components/DeleteEntryDialog";
 import { PersonDialog } from "./components/PersonControls";
 import { TransactionFilters } from "./components/TransactionFilters";
-import { addPersonToBudget } from "./lib/people";
+import { addPersonToBudget, personName } from "./lib/people";
 import {
   defaultTransactionFilters,
   selectTransactions,
@@ -97,12 +101,12 @@ type Page =
   | "attention"
   | "settings";
 type Dialog =
-  | { type: "entry"; editing?: Occurrence }
+  | { type: "entry"; editing?: Occurrence; bankPurchase?: PendingBankPurchase }
   | { type: "settings" }
   | { type: "balance" }
   | { type: "payment"; month: string }
   | { type: "reimbursement"; month: string }
-  | { type: "other-reimbursement"; month: string; person: string }
+  | { type: "other-reimbursement"; month: string; personId: Person["id"] }
   | { type: "settle"; entry: Occurrence }
   | { type: "delete-installments"; entry: Occurrence }
   | { type: "person"; entry?: Occurrence }
@@ -176,6 +180,11 @@ export default function App({
     [state, month, today],
   );
   const bill = summary.invoice;
+  const otherRepayment = dialog?.type === "other-reimbursement"
+    ? (dialog.month === month ? bill : invoice(state, dialog.month)).otherParts.find(
+        ({ owner }) => owner === dialog.personId,
+      )
+    : undefined;
   const attention = useMemo(
     () => collectAttention(state, today),
     [state, today],
@@ -184,10 +193,28 @@ export default function App({
     demo ? undefined : account?.user.id,
     page === "overview" || page === "attention" || page === "banks",
   );
-  const bankPurchases = useMemo(
-    () => unassignedBankPurchases(bank.view),
-    [bank.view],
-  );
+  const bankPurchases = useMemo(() => {
+    const view = bank.view;
+    const queue = view?.enabled ? view.pendingPurchases : undefined;
+    const reviewed = new Set(state.bankReviewKeys);
+    const registered = new Set(state.entries.flatMap(({ bankPurchaseKey }) =>
+      bankPurchaseKey ? [bankPurchaseKey] : [],
+    ));
+    const available = new Map<string, PendingBankPurchase>();
+    if (view?.enabled) {
+      for (const purchase of [...(queue ?? []), ...(view.dismissedPurchases ?? [])]) {
+        if (!registered.has(purchase.purchaseKey))
+          available.set(purchase.purchaseKey, purchase);
+      }
+    }
+    const purchases = [...available.values()].sort((a, b) => b.date.localeCompare(a.date));
+    return {
+      pending: purchases.filter(({ purchaseKey }) => !reviewed.has(purchaseKey)),
+      dismissed: purchases.filter(({ purchaseKey }) => reviewed.has(purchaseKey)),
+      registered,
+      unassigned: queue ? [] : unassignedBankPurchases(view),
+    };
+  }, [bank.view, state.bankReviewKeys, state.entries]);
   const bankChecking =
     !bank.failed &&
     (bank.view === null ||
@@ -318,21 +345,33 @@ export default function App({
     count: number,
     settled: boolean,
     settledOn?: string,
+    afterBalanceAnchor?: boolean,
   ) {
     const origin = dialogRef.current;
     try {
-      const editing = dialog?.type === "entry" ? dialog.editing : undefined;
+      const editing = origin?.type === "entry" ? origin.editing : undefined;
+      const purchase = origin?.type === "entry" ? origin.bankPurchase : undefined;
+      if (purchase && (
+        state.bankReviewKeys?.includes(purchase.purchaseKey) ||
+        bankPurchases.registered.has(purchase.purchaseKey)
+      )) {
+        setNotice({ text: "Esta compra já foi revisada.", error: true });
+        return;
+      }
       const next = editing
-        ? editOccurrence(state, editing, entry, settledOn)
+        ? editOccurrence(state, editing, entry, settledOn, afterBalanceAnchor)
         : structuredClone(state);
       if (!editing) {
         next.entries.push(
           ...(entry.method === "card" && count > 1
             ? splitPurchase(entry, count)
-            : [entry]),
+            : [purchase ? { ...entry, bankPurchaseKey: purchase.purchaseKey } : entry]),
         );
-        if (settled && entry.method === "account")
-          next.settled[`${entry.id}:${monthOf(entry.date)}`] = { date: today };
+        if ((settled || (purchase && !purchase.awaitingBank)) && entry.method === "account")
+          next.settled[`${entry.id}:${monthOf(entry.date)}`] = {
+            date: purchase ? entry.date : today,
+            ...(afterBalanceAnchor ? { afterBalanceAnchor: true } : {}),
+          };
       }
       const moved = editing && entry.date !== editing.date;
       if (
@@ -417,7 +456,9 @@ export default function App({
     setDialog({
       type: "confirm",
       title: "Excluir este lançamento?",
-      description: `“${row.description}” será removido somente de ${monthLabel(row.month)}. Outras parcelas e meses continuam no controle.`,
+      description: row.bankPurchaseKey
+        ? `“${row.description}” será excluído e poderá ser registrado novamente a partir do banco.`
+        : `“${row.description}” será removido somente de ${monthLabel(row.month)}. Outras parcelas e meses continuam no controle.`,
       action: () => removeEntry(row, "single"),
     });
   }
@@ -432,8 +473,10 @@ export default function App({
             ? "Compra e todas as suas parcelas excluídas."
             : "Lançamento excluído.",
         )
-      )
+      ) {
+        if (row.bankPurchaseKey) bank.refresh();
         closeSavedDialog(origin);
+      }
     } catch (error) {
       setNotice({
         text:
@@ -501,21 +544,12 @@ export default function App({
     if (dialog?.type === "payment") next.payments.push(value);
     else if (dialog?.type === "reimbursement") next.reimbursements.push(value);
     else if (dialog?.type === "settle")
-      next.settled[dialog.entry.key] = { date: value.date };
-    else if (dialog?.type === "other-reimbursement") {
-      next.entries.push({
-        id: value.id,
-        description: `Repasse de ${dialog.person}`,
-        category: "Repasses",
-        amount: value.amount,
+      next.settled[dialog.entry.key] = {
         date: value.date,
-        kind: "income",
-        method: "account",
-        owner: "me",
-        repeat: "none",
-      });
-      next.settled[`${value.id}:${monthOf(value.date)}`] = { date: value.date };
-    }
+        ...(value.afterBalanceAnchor ? { afterBalanceAnchor: true } : {}),
+      };
+    else if (dialog?.type === "other-reimbursement")
+      next.reimbursements.push({ ...value, personId: dialog.personId });
     if (await commit(next, "Movimentação confirmada."))
       closeSavedDialog(origin);
   }
@@ -638,7 +672,7 @@ export default function App({
     card: "Acompanhe as compras, os pagamentos e os repasses registrados no orçamento.",
     simulator: "Veja quanto sobraria nos próximos meses antes de decidir.",
     attention:
-      "Confira atrasos, vencimentos nos próximos 7 dias e compras sem responsável.",
+      "Confira compras para registrar, atrasos e vencimentos nos próximos 7 dias.",
   };
   useEffect(() => {
     document.title = `${pageTitle} · Controle Renda`;
@@ -833,10 +867,16 @@ export default function App({
                     month={month}
                     today={today}
                     people={state.people}
-                    attentionCount={attention.total + bankPurchases.length}
+                    attentionCount={
+                      attention.total +
+                      bankPurchases.unassigned.length +
+                      bankPurchases.pending.length
+                    }
                     attentionStatus={bankAttentionStatus}
                     onlyBankPurchases={
-                      attention.total === 0 && bankPurchases.length > 0
+                      attention.total === 0 &&
+                      bankPurchases.pending.length === 0 &&
+                      bankPurchases.unassigned.length > 0
                     }
                     onMonthChange={setMonth}
                     onPlan={() => navigate("planning")}
@@ -890,7 +930,9 @@ export default function App({
           {page === "attention" && (
             <AttentionPage
               attention={attention}
-              bankPurchases={bankPurchases}
+              bankPurchases={bankPurchases.unassigned}
+              pendingBankPurchases={bankPurchases.pending}
+              dismissedBankPurchases={bankPurchases.dismissed}
               bankStatus={bankAttentionStatus}
               bankListChanged={bank.listChanged}
               onBankAssign={async (key, owner) => {
@@ -900,6 +942,19 @@ export default function App({
                   setNotice({ text: "Compra identificada." });
                 return saved;
               }}
+              onBankRegister={(bankPurchase) => setDialog({ type: "entry", bankPurchase })}
+              onBankDismiss={(purchaseKey) =>
+                void commit({
+                  ...state,
+                  bankReviewKeys: [...(state.bankReviewKeys ?? []), purchaseKey],
+                }, "Compra retirada das pendências.")
+              }
+              onBankRestore={(purchaseKey) =>
+                void commit({
+                  ...state,
+                  bankReviewKeys: (state.bankReviewKeys ?? []).filter((key) => key !== purchaseKey),
+                }, "Compra devolvida às pendências.")
+              }
               today={today}
               people={state.people}
               saving={saving}
@@ -916,6 +971,8 @@ export default function App({
               key={account.user.id}
               connection={bank}
               people={state.people}
+              registeredKeys={bankPurchases.registered}
+              onRegister={(bankPurchase) => setDialog({ type: "entry", bankPurchase })}
             />
           )}
           {(page === "entries" || page === "card") && (
@@ -967,21 +1024,26 @@ export default function App({
                     {bill.otherParts.length > 0 && (
                       <details className="other-repayments">
                         <summary>Registrar repasse de outra pessoa</summary>
+                        {state.entries.some(({ kind, category, description }) =>
+                          kind === "income" && category === "Repasses" && description.startsWith("Repasse de "),
+                        ) && (
+                          <p className="field-note">Repasses antigos lançados como receita aparecem em Lançamentos.</p>
+                        )}
                         <div className="other-repayments-people">
-                          {bill.otherParts.map(({ owner, name }) => (
-                            <Button
-                              key={owner}
-                              variant="default"
-                              onClick={() =>
-                                setDialog({
-                                  type: "other-reimbursement",
-                                  month,
-                                  person: name,
-                                })
-                              }
-                            >
-                              {name}
-                            </Button>
+                          {bill.otherParts.map(({ owner, name, amount, received = 0, toReceive = amount }) => (
+                            <div key={owner}>
+                              <Button
+                                variant="default"
+                                disabled={toReceive <= 0}
+                                onClick={() =>
+                                  setDialog({ type: "other-reimbursement", month, personId: owner })
+                                }
+                              >
+                                {name}
+                              </Button>
+                              <div><small>Recebido: {money(received)}</small></div>
+                              <div><small>Falta receber: {money(toReceive)}</small></div>
+                            </div>
                           ))}
                         </div>
                       </details>
@@ -1147,7 +1209,9 @@ export default function App({
                           <strong>
                             {t.type === "payment"
                               ? "Pagamento da fatura"
-                              : "Repasse da sua mãe"}
+                              : t.personId
+                                ? `Repasse de ${personName(state.people, t.personId)}`
+                                : "Repasse da sua mãe"}
                           </strong>
                           <small>{shortDate(t.date)}</small>
                         </div>
@@ -1208,6 +1272,12 @@ export default function App({
                     <dt>Saldo antes do mês inicial</dt>
                     <dd>{money(state.settings.openingBalance)}</dd>
                   </div>
+                  {state.settings.balanceAnchor && (
+                    <div>
+                      <dt>Saldo informado em {dateLabel(state.settings.balanceAnchor.date)}</dt>
+                      <dd>{money(state.settings.balanceAnchor.amount)}</dd>
+                    </div>
+                  )}
                   <div>
                     <dt>Cartão</dt>
                     <dd>{state.settings.cardName}</dd>
@@ -1344,6 +1414,7 @@ export default function App({
           today={today}
           state={state}
           editing={dialog.editing}
+          bankPurchase={dialog.bankPurchase}
           initialMethod={page === "card" ? "card" : "account"}
           onClose={() => setDialog(null)}
           onSave={saveEntry}
@@ -1395,7 +1466,9 @@ export default function App({
               : dialog.type
           }
           receivedFrom={
-            dialog.type === "other-reimbursement" ? dialog.person : undefined
+            dialog.type === "other-reimbursement"
+              ? personName(state.people, dialog.personId)
+              : undefined
           }
           maximum={
             dialog.type === "payment"
@@ -1404,11 +1477,12 @@ export default function App({
                 ? invoice(state, dialog.month).toReceive
                 : dialog.type === "settle"
                   ? dialog.entry.amount
-                  : undefined
+                  : otherRepayment?.toReceive ?? otherRepayment?.amount ?? 0
           }
           month={dialog.type === "settle" ? dialog.entry.month : dialog.month}
           today={today}
           initialMonth={state.settings.initialMonth}
+          balanceAnchorDate={state.settings.balanceAnchor?.date}
           onSave={saveTransfer}
           onClose={() => setDialog(null)}
         />

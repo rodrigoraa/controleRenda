@@ -3,6 +3,7 @@ import { readConfig } from "./config";
 import { createPool, migrate } from "./db";
 import { createServer } from "./app";
 import { createBankFeed, readBankConfig } from "./bank-feed";
+import { recordBankPurchases } from "./bank-purchase-queue";
 const config = readConfig(),
   pool = createPool(config.DATABASE_URL);
 let app: Awaited<ReturnType<typeof createServer>> | undefined;
@@ -13,7 +14,9 @@ try {
     const bankConfig = readBankConfig(process.env);
     if (bankConfig) {
       if (!config.APP_ORIGIN.startsWith("https://")) throw new Error();
-      bankFeed = createBankFeed(bankConfig);
+      bankFeed = createBankFeed(bankConfig, (purchases) =>
+        recordBankPurchases(pool, bankConfig.ownerEmail, purchases),
+      );
     }
   } catch {
     console.warn(

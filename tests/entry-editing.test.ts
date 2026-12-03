@@ -167,6 +167,17 @@ it("não perde a confirmação se uma data real vazia for enviada", () => {
   ).toThrow();
   expect(s.settled["expense:2026-11"].date).toBe("2026-11-05");
 });
+it("corrige se um pagamento já lançado ocorreu depois do saldo informado", () => {
+  const s = setup(entry());
+  s.settings.balanceAnchor = { date: "2026-11-05", amount: 50000 };
+  s.settled["expense:2026-11"] = { date: "2026-11-05" };
+  const [row] = occurrences(s, "2026-11");
+  const adjusted = editOccurrence(s, row, row, row.settledOn, true);
+  expect(summarize(adjusted, "2026-11", "2026-11-05").available).toBe(40000);
+  const [savedRow] = occurrences(adjusted, "2026-11");
+  const restored = editOccurrence(adjusted, savedRow, savedRow, savedRow.settledOn, false);
+  expect(summarize(restored, "2026-11", "2026-11-05").available).toBe(50000);
+});
 it("mantém a ocorrência normal do mês que recebe um ajuste recorrente", () => {
   const s = setup(entry({ repeat: "monthly" }));
   const row = occurrences(s, "2026-11")[0];

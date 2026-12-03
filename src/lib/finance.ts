@@ -68,6 +68,7 @@ export function occurrences(state: State, month: string): Occurrence[] {
           key,
           month,
           settledOn: state.settled[key]?.date,
+          ...(state.settled[key]?.afterBalanceAnchor ? { settledAfterBalanceAnchor: true } : {}),
         },
       ];
     })
@@ -89,18 +90,29 @@ export function invoice(state: State, month: string): Invoice {
   const paid = state.payments
     .filter((p) => p.month === month)
     .reduce((s, p) => s + p.amount, 0);
-  const received = state.reimbursements
-    .filter((p) => p.month === month)
-    .reduce((s, p) => s + p.amount, 0);
+  const receipts = new Map<Entry["owner"], number>();
+  for (const transfer of state.reimbursements) {
+    if (transfer.month !== month) continue;
+    const owner = transfer.personId ?? "mother";
+    receipts.set(owner, (receipts.get(owner) ?? 0) + transfer.amount);
+  }
+  const received = receipts.get("mother") ?? 0;
   const mother = byOwner("mother");
   return {
     otherParts: (state.people ?? [])
-      .map((person) => ({
-        owner: person.id,
-        name: person.name,
-        amount: byOwner(person.id),
-      }))
-      .filter((part) => part.amount > 0),
+      .map((person) => {
+        const amount = byOwner(person.id);
+        const received = receipts.get(person.id) ?? 0;
+        return {
+          owner: person.id,
+          name: person.name,
+          amount,
+          ...(received > 0
+            ? { received, toReceive: Math.max(0, amount - received) }
+            : {}),
+        };
+      })
+      .filter((part) => part.amount > 0 || (part.received ?? 0) > 0),
     total,
     me: byOwner("me"),
     mother,
@@ -116,10 +128,11 @@ type CashEvent = {
   date: string;
   amount: number;
   actual: boolean;
+  afterBalanceAnchor?: boolean;
   label: string;
   source: "account" | "invoice" | "reimbursement";
 };
-function cashEvents(state: State, horizon: string): CashEvent[] {
+function cashEvents(state: State, horizon: string, today: string): CashEvent[] {
   const events: CashEvent[] = [];
   const initialDate = `${state.settings.initialMonth}-01`;
   // Include future invoice/entry references already paid early.
@@ -140,6 +153,9 @@ function cashEvents(state: State, horizon: string): CashEvent[] {
         date: entry.settledOn ?? entry.date,
         amount: entry.amount * (entry.kind === "income" ? 1 : -1),
         actual: !!entry.settledOn,
+        ...(state.settled[entry.key]?.afterBalanceAnchor
+          ? { afterBalanceAnchor: true }
+          : {}),
         label: entry.description,
         source: "account",
       });
@@ -168,20 +184,54 @@ function cashEvents(state: State, horizon: string): CashEvent[] {
       date: p.date,
       amount: -p.amount,
       actual: true,
+      afterBalanceAnchor: p.afterBalanceAnchor,
       label: "Pagamento da fatura",
       source: "invoice",
     }),
   );
-  state.reimbursements.forEach((p) =>
+  const people = new Map(state.people?.map(({ id, name }) => [id, name]));
+  state.reimbursements.forEach((p) => {
     events.push({
       date: p.date,
       amount: p.amount,
       actual: true,
-      label: "Repasse da sua mãe",
+      afterBalanceAnchor: p.afterBalanceAnchor,
+      label: p.personId
+        ? `Repasse de ${people.get(p.personId) ?? "outra pessoa"}`
+        : "Repasse da sua mãe",
       source: "reimbursement",
-    }),
+    });
+  });
+  return events.filter(
+    (event) =>
+      event.date >= initialDate &&
+      (event.actual || event.amount < 0 || event.date >= today),
   );
-  return events.filter((e) => e.date >= initialDate);
+}
+
+function confirmedNet(
+  events: CashEvent[],
+  through: string,
+  { includeAfterAnchor = true } = {},
+): number {
+  return events
+    .filter(
+      (event) =>
+        event.actual &&
+        event.date <= through &&
+        (includeAfterAnchor || event.date < through || !event.afterBalanceAnchor),
+    )
+    .reduce((balance, event) => balance + event.amount, 0);
+}
+
+function openingForForecast(state: State, events: CashEvent[]): number {
+  const { balanceAnchor, openingBalance } = state.settings;
+  if (!balanceAnchor) return openingBalance;
+  // A bank balance includes its day's movements by default.
+  const includedMovements = confirmedNet(events, balanceAnchor.date, {
+    includeAfterAnchor: false,
+  });
+  return balanceAnchor.amount - includedMovements;
 }
 
 export function projectDailyBalance(
@@ -193,16 +243,15 @@ export function projectDailyBalance(
     today < `${state.settings.initialMonth}-01`
       ? `${state.settings.initialMonth}-01`
       : today;
-  const events = cashEvents(state, monthOf(through));
-  let starting = state.settings.openingBalance;
+  const events = cashEvents(state, monthOf(through), today);
+  let starting = openingForForecast(state, events);
   const byDate = new Map<string, CashEvent[]>();
   for (const event of events) {
     if (event.actual && event.date <= today) {
       starting += event.amount;
       continue;
     }
-    if (event.date > through || (event.date < today && event.amount > 0))
-      continue;
+    if (event.date > through) continue;
     const day = event.date < start ? start : event.date;
     const list = byDate.get(day) ?? [];
     list.push(event);
@@ -240,9 +289,11 @@ export function summarize(state: State, month: string, today: string): Summary {
   const events = cashEvents(
     state,
     [addMonths(month, 1), monthOf(today)].sort().at(-1)!,
+    today,
   );
+  const opening = openingForForecast(state, events);
   const at = (m: string) =>
-    state.settings.openingBalance +
+    opening +
     events
       .filter((e) => monthOf(e.date) <= m)
       .reduce((s, e) => s + e.amount, 0);
@@ -269,11 +320,7 @@ export function summarize(state: State, month: string, today: string): Summary {
     confirmedOutflows,
     monthlyChange: inflows - outflows,
     nextMonthlyChange: at(addMonths(month, 1)) - at(month),
-    available:
-      state.settings.openingBalance +
-      events
-        .filter((e) => e.actual && e.date <= today)
-        .reduce((s, e) => s + e.amount, 0),
+    available: opening + confirmedNet(events, today),
     closing: at(month),
     nextClosing: at(addMonths(month, 1)),
     income: sum((e) => e.kind === "income"),
@@ -299,8 +346,8 @@ export function withCurrentBalance(
 ): State {
   if (!Number.isSafeInteger(amount) || Math.abs(amount) > 100_000_000_000)
     throw new Error("Informe um saldo válido de até R$ 1 bilhão.");
-  const current = summarize(state, monthOf(today), today).available;
-  const openingBalance = state.settings.openingBalance + amount - current;
+  const events = cashEvents(state, monthOf(today), today);
+  const openingBalance = amount - confirmedNet(events, today);
   if (
     !Number.isSafeInteger(openingBalance) ||
     Math.abs(openingBalance) > 100_000_000_000
@@ -308,7 +355,24 @@ export function withCurrentBalance(
     throw new Error(
       "O ajuste ultrapassa o limite do saldo inicial. Confira as movimentações confirmadas.",
     );
-  return { ...state, settings: { ...state.settings, openingBalance } };
+  return {
+    ...state,
+    payments: state.payments.map(({ afterBalanceAnchor: _flag, ...payment }) => payment),
+    reimbursements: state.reimbursements.map(({ afterBalanceAnchor: _flag, ...repayment }) => repayment),
+    settled: Object.fromEntries(
+      Object.entries(state.settled).map(([key, settlement]) => [
+        key,
+        settlement.afterBalanceAnchor === undefined
+          ? settlement
+          : { date: settlement.date },
+      ]),
+    ),
+    settings: {
+      ...state.settings,
+      openingBalance,
+      balanceAnchor: { date: today, amount },
+    },
+  };
 }
 export function splitPurchase(entry: Entry, count: number): Entry[] {
   if (
@@ -389,7 +453,7 @@ export function comparePaymentOptions(
   const last = addMonths(month, 5);
   const lastInvoice = addMonths(firstInvoice, count - 1);
   let through = dateInMonth(lastInvoice > last ? lastInvoice : last, 31);
-  const nextIncome = cashEvents(state, last)
+  const nextIncome = cashEvents(state, last, today)
     .filter(
       (event) =>
         event.source === "account" &&
@@ -444,23 +508,26 @@ export function comparePaymentOptions(
   };
 }
 
-function closingBalances(state: State, months: string[]) {
+function closingBalances(state: State, months: string[], today: string) {
   const totals = new Map<string, number>();
   const start = months[0];
-  for (const event of cashEvents(state, months.at(-1)!)) {
+  const events = cashEvents(state, months.at(-1)!, today);
+  for (const event of events) {
     const month = monthOf(event.date);
     const key = month < start ? start : month;
     totals.set(key, (totals.get(key) ?? 0) + event.amount);
   }
-  let balance = state.settings.openingBalance;
+  let balance = openingForForecast(state, events);
   return months.map((month) => (balance += totals.get(month) ?? 0));
 }
 
 export function simulatePurchase(
   state: State,
   purchase: PurchaseScenario,
-  currentMonth: string,
+  currentDate: string,
 ) {
+  const currentMonth = monthOf(currentDate);
+  const today = currentDate.length === 7 ? `${currentDate}-01` : currentDate;
   const start =
     currentMonth < state.settings.initialMonth
       ? state.settings.initialMonth
@@ -477,10 +544,11 @@ export function simulatePurchase(
   const months: string[] = [];
   for (let month = start; month <= end; month = addMonths(month, 1))
     months.push(month);
-  const baseline = closingBalances(state, months);
+  const baseline = closingBalances(state, months, today);
   const projected = closingBalances(
     { ...state, entries: [...state.entries, ...parts] },
     months,
+    today,
   );
   return {
     installments: parts.map((part) => part.amount),

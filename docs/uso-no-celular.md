@@ -41,7 +41,7 @@ As listas mostram até **20 lançamentos por página**. Use as setas no fim da l
 
 No formulário de compra no cartão, toque em **Adicionar pessoa**, informe o nome e toque em **Cadastrar pessoa**. O nome fica selecionado no formulário, sem perder os dados já preenchidos. Na lista, a opção **Adicionar pessoa…** no seletor cadastra e atribui a pessoa à compra. Em compras parceladas, a atribuição vale para todas as parcelas.
 
-As pessoas ficam salvas no seu orçamento e aparecem nos seletores e filtros dos outros aparelhos. O cadastro identifica quem comprou; ele não cria uma conta de acesso. A parte de cada pessoa aparece na Visão Geral. Os repasses automáticos continuam sendo os da sua mãe; para registrar o que outra pessoa já pagou, abra **Cartão compartilhado → Registrar repasse de outra pessoa**, escolha o nome e informe o valor e a data. O repasse fica em **Lançamentos** como receita confirmada.
+As pessoas ficam salvas no seu orçamento e aparecem nos seletores e filtros dos outros aparelhos. O cadastro identifica quem comprou e não cria uma conta de acesso. Em **Cartão compartilhado → Registrar repasse de outra pessoa**, confira quanto já foi recebido e quanto falta. Informe o valor e a data para registrar a entrada na conta manual e no histórico da fatura. Repasses antigos cadastrados como receita continuam em **Lançamentos**.
 
 Para corrigir uma data, toque no lápis, altere **Data prevista** ou **Data na fatura** e salve. Ao mudar o mês, o sistema abre o mês de destino. Se o lançamento já foi confirmado, você também pode corrigir a **Data do recebimento** ou **Data do pagamento**, que informa quando o dinheiro realmente entrou ou saiu.
 
@@ -51,14 +51,14 @@ A correção afeta somente o lançamento escolhido: as demais parcelas e as pró
 
 Em **Visão Geral**, o seletor muda o mês de Entradas e saídas, das faturas e da previsão. **Saldo disponível hoje** fica na data atual. Mostra o último saldo informado pelos bancos quando disponível e o saldo confirmado do orçamento nos demais casos.
 
-Quando o extrato cobre o período necessário, **Entrou** e **Saiu** usam as contas conectadas e incluem transferências entre elas. Quando a cobertura fica incompleta, a tela usa as movimentações confirmadas no orçamento. As faturas conectadas mostram os valores do banco e o responsável pelas compras recentes vinculadas. Use **Pendências** para identificar as compras sem responsável. Em **Bancos**, você também pode corrigir uma atribuição.
+As entradas e saídas confirmadas vêm do orçamento manual. Com extrato bancário completo para o mês, a tela também mostra as movimentações das contas conectadas, com Pix e transferências classificados pelo banco em um grupo próprio. Use **Pendências** para registrar as compras no orçamento. Em **Bancos**, você pode corrigir o responsável de uma compra.
 
-Entre em **Planejar** para ver as datas dos próximos pagamentos e o saldo previsto no fim de cada mês. A previsão considera as entradas e despesas cadastradas no orçamento.
+Entre em **Planejar** para ver as datas dos próximos pagamentos e o saldo previsto no fim de cada mês. Receitas vencidas sem confirmação ficam nas pendências e voltam à previsão quando você atualiza a data ou confirma o recebimento.
 
 ## Saldo de hoje e renda a partir do próximo mês
 
-1. Confirme os recebimentos e pagamentos que já aconteceram. No cartão, registre o pagamento da fatura e os repasses recebidos.
-2. Em **Visão Geral → Informar saldo de hoje** (ou **Ajustar saldo do orçamento** com bancos conectados), digite o valor que aparece no seu banco. O sistema ajusta o ponto de partida considerando os movimentos confirmados; ele não registra esse valor como receita. Pendências continuam nas previsões.
+1. Em **Visão Geral → Conta manual → Ajustar saldo da conta manual**, digite o valor que aparece no seu banco. O sistema grava a data de referência do saldo.
+2. Compras e receitas com data anterior ao ajuste já fazem parte desse saldo, mesmo se você só registrar depois. Ao lançar um movimento de conta do mesmo dia que aconteceu mais tarde, marque **O dinheiro entrou ou saiu depois que informei o saldo**.
 3. Para cadastrar salário, bolsa ou outro pagamento mensal, toque em **Novo → Receita**, preencha o valor de um mês e selecione **Todo mês**. Ajuste o dia do recebimento e toque em **A partir do próximo mês**. Confira a primeira data mostrada e salve.
 4. Veja o saldo previsto no fim de cada mês. O saldo no fim do mês inclui o dinheiro trazido dos meses anteriores. As rendas futuras só entram no saldo de hoje quando você confirma que recebeu.
 

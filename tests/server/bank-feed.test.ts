@@ -120,7 +120,8 @@ it("lê as faturas e movimentações do cartão, sem expor IDs ou dados extras d
           throw new Error("Rota inesperada");
       }
     });
-  const feed = createBankFeed(config);
+  const record = vi.fn(async () => {});
+  const feed = createBankFeed(config, record);
   await Promise.all([feed.refresh(), feed.refresh()]);
   expect(mocked).toHaveBeenCalledTimes(5);
   expect(feed.forUser("outra@example.test")).toEqual({ enabled: false });
@@ -161,6 +162,9 @@ it("lê as faturas e movimentações do cartão, sem expor IDs ou dados extras d
   const card = own.banks[0].accounts[0];
   expect(card.bills[0].billKey).toMatch(/^[a-f0-9]{64}$/);
   expect(card.transactions[0].billKey).toBe(card.bills[0].billKey);
+  expect(record).toHaveBeenCalledWith([
+    expect.objectContaining({ description: "Compra", invoiceDate: "2026-12-10" }),
+  ]);
   expect(JSON.stringify(own)).not.toMatch(
     /dado-privado|paymentData|chave-transitoria|0945e07c|private-statement-id/,
   );
@@ -226,14 +230,25 @@ it("calcula entradas e saídas das contas antes do corte do extrato visível", a
       case "/v2/transactions":
         return Response.json({
           results: [
+            {
+              id: "pix",
+              amount: -2,
+              type: "DEBIT",
+              status: "POSTED",
+              date: now,
+              description: "Pix",
+              currencyCode: "BRL",
+              operationType: "PIX",
+            },
             ...Array.from({ length: 27 }, (_, n) => ({
               id: `debito-${n}`,
               amount: -1,
               type: "DEBIT",
-              status: "POSTED",
+              status: n === 0 ? "PENDING" : "POSTED",
               date: now,
               description: "Débito",
               currencyCode: "BRL",
+              operationType: "CARTAO",
             })),
             {
               id: "credito",
@@ -258,10 +273,11 @@ it("calcula entradas e saídas das contas antes do corte do extrato visível", a
         throw new Error("Rota inesperada");
     }
   });
+  const record = vi.fn(async () => {});
   const feed = createBankFeed({
     ...config,
     items: [{ id: itemId, institution: "nubank", kind: "ALL" }],
-  });
+  }, record);
   await feed.refresh();
   const view = feed.forUser(config.ownerEmail);
   if (!view.enabled) throw new Error("Consulta do titular esperada");
@@ -269,6 +285,20 @@ it("calcula entradas e saídas das contas antes do corte do extrato visível", a
   expect(account.transactions).toHaveLength(25);
   expect(account.cashFlow?.days[now.slice(0, 10)]).toEqual({
     inflows: 4000,
-    outflows: 2700,
+    outflows: 2600,
+    transfers: { inflows: 0, outflows: 200 },
   });
+  expect(account.transactions[0]).toMatchObject({
+    description: "Pix",
+    transactionKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
+  expect(account.transactions[0].purchaseKey).toBeUndefined();
+  expect(record).toHaveBeenCalledWith(
+    Array.from({ length: 27 }, () =>
+      expect.objectContaining({ method: "account", description: "Débito" }),
+    ),
+  );
+  expect(record).toHaveBeenCalledWith(
+    expect.arrayContaining([expect.objectContaining({ method: "account", awaitingBank: true })]),
+  );
 });

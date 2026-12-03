@@ -20,6 +20,10 @@ export function deleteOccurrence(
   if (scope === "single") {
     next.skipped.push(current.key);
     delete next.settled[current.key];
+    if (current.bankPurchaseKey) {
+      const linkedEntry = next.entries.find((entry) => entry.id === current.id);
+      if (linkedEntry) delete linkedEntry.bankPurchaseKey;
+    }
   } else {
     if (!current.installment || current.method !== "card")
       throw new Error(
@@ -101,6 +105,7 @@ export function editOccurrence(
   row: Occurrence,
   updated: Entry,
   settledOn?: string,
+  afterBalanceAnchor?: boolean,
 ): State {
   const current = occurrences(state, row.month).find(
     (item) => item.key === row.key,
@@ -111,6 +116,7 @@ export function editOccurrence(
     !original ||
     current.date !== row.date ||
     current.settledOn !== row.settledOn ||
+    current.settledAfterBalanceAnchor !== row.settledAfterBalanceAnchor ||
     current.owner !== row.owner ||
     current.amount !== row.amount ||
     current.description !== row.description ||
@@ -127,12 +133,18 @@ export function editOccurrence(
     category: updated.category,
   };
   const confirmation = state.settled[row.key];
-  const actualDate = confirmation
-    ? (settledOn ?? confirmation.date)
+  const actualDate = settledOn ?? confirmation?.date;
+  const afterAnchor = afterBalanceAnchor ??
+    (actualDate === confirmation?.date && confirmation?.afterBalanceAnchor);
+  const confirmed = confirmation
+    ? {
+        date: actualDate ?? confirmation.date,
+        ...(afterAnchor ? { afterBalanceAnchor: true } : {}),
+      }
     : undefined;
   if (updated.date === current.date) {
     next.overrides[row.key] = fields;
-    if (confirmation) next.settled[row.key] = { date: actualDate! };
+    if (confirmed) next.settled[row.key] = confirmed;
   } else {
     delete next.overrides[row.key];
     delete next.settled[row.key];
@@ -160,14 +172,13 @@ export function editOccurrence(
               method: item.method,
               repeat: "none",
               ...(item.installment ? { installment: item.installment } : {}),
+              ...(item.bankPurchaseKey ? { bankPurchaseKey: item.bankPurchaseKey } : {}),
             }
           : item,
       );
     }
-    if (confirmation)
-      next.settled[`${targetId}:${monthOf(updated.date)}`] = {
-        date: actualDate!,
-      };
+    if (confirmed)
+      next.settled[`${targetId}:${monthOf(updated.date)}`] = confirmed;
   }
   if (original.installment && updated.owner !== current.owner)
     applyInstallmentOwner(next, original.installment.group, updated.owner);

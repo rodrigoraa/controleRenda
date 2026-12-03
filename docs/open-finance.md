@@ -58,6 +58,12 @@ Essa consulta filtra conectores oficiais de cada banco. Ela não verifica a cobe
 
 ## Conciliação com o orçamento
 
-Em **Bancos**, abra o cartão e escolha quem fez cada compra. Você pode marcar **Eu**, **Minha mãe**, **Outra pessoa** ou escolher alguém já cadastrado no orçamento. Use **A identificar** para limpar a marcação. A escolha fica guardada com um identificador derivado, sem salvar novamente a compra. O backup completo do PostgreSQL inclui essas marcações. Os saldos e as compras listados em Bancos continuam separados do orçamento e das previsões.
+Em **Pendências → Compras para registrar**, confira as compras recebidas dos bancos conectados. **Registrar compra** abre o lançamento preenchido. O débito já confirmado pelo banco entra como despesa paga. Se o banco ainda indica pendência, confirme o pagamento quando o dinheiro sair. No crédito, confira o mês de vencimento sugerido a partir da fatura do banco.
+
+Use **Dispensar** para retirar da lista uma compra que você já lançou. Em **Compras dispensadas**, você pode devolver o item às pendências. Excluir um lançamento vinculado libera a compra para ser registrada novamente.
+
+A seção **Meus Cartões e Contas** da **Visão Geral** mostra o saldo da **Conta manual**, com opção de ajuste. Os saldos conectados aparecem nos cartões dos respectivos bancos.
+
+Em **Bancos**, você pode registrar um débito do extrato que ficou fora da fila e escolher quem fez uma compra de crédito. A atribuição sugere o responsável no formulário.
 
 Referência técnica do catálogo e da autenticação: [SDK oficial da Pluggy](https://github.com/pluggyai/pluggy-node).

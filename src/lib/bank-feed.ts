@@ -1,4 +1,4 @@
-import type { Owner } from "./types";
+import type { Entry, Owner } from "./types";
 
 export type Institution = "nubank" | "bb" | "mercado-pago";
 export type BankPurchaseOwner = Owner | "other";
@@ -8,6 +8,8 @@ export const bankNames: Record<Institution, string> = {
   bb: "Banco do Brasil",
   "mercado-pago": "Cartão Mercado Pago",
 };
+
+type BankFlowAmounts = { inflows: number; outflows: number };
 
 export type BankAccount = {
   kind: "checking" | "savings" | "credit";
@@ -19,6 +21,7 @@ export type BankAccount = {
     direction: "CREDIT" | "DEBIT";
     status: "PENDING" | "POSTED" | null;
     purchaseKey?: string;
+    transactionKey?: string;
     billKey?: string;
     owner?: BankPurchaseOwner;
   }[];
@@ -26,7 +29,7 @@ export type BankAccount = {
   limited: boolean;
   cashFlow?: {
     from: string;
-    days: Record<string, { inflows: number; outflows: number }>;
+    days: Record<string, BankFlowAmounts & { transfers?: BankFlowAmounts }>;
   };
 };
 
@@ -50,7 +53,21 @@ export type BankOverview =
       status: "loading" | "ready";
       checkedAt: string | null;
       banks: BankResult[];
+      pendingPurchases?: PendingBankPurchase[];
+      dismissedPurchases?: PendingBankPurchase[];
     };
+
+export type PendingBankPurchase = {
+  purchaseKey: string;
+  institution: Institution;
+  method: Entry["method"];
+  date: string;
+  invoiceDate?: string;
+  awaitingBank?: boolean;
+  description: string;
+  amount: number;
+  owner?: Owner;
+};
 
 export type BankPurchase = BankAccount["transactions"][number] & {
   purchaseKey: string;

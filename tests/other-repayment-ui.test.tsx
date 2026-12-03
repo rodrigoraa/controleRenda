@@ -42,21 +42,21 @@ it("registra na conta o repasse recebido de uma pessoa pela fatura", async () =>
   const dialog = screen.getByRole("dialog", {
     name: "Registrar repasse de Ana",
   });
-  await user.type(within(dialog).getByLabelText(/valor recebido/i), "40,00");
+  const amount = within(dialog).getByLabelText(/valor recebido/i);
+  await user.clear(amount);
+  await user.type(amount, "40,00");
   await user.click(
     within(dialog).getByRole("button", { name: "Confirmar recebimento" }),
   );
   const saved = save.mock.calls[0][0];
-  const income = saved.entries.find(({ kind }) => kind === "income");
-  expect(income).toMatchObject({
-    description: "Repasse de Ana",
+  expect(saved.entries).toHaveLength(1);
+  expect(saved.reimbursements).toMatchObject([{
+    personId: "person_ana",
+    month: "2026-11",
     amount: 4000,
-    method: "account",
     date: "2026-11-10",
-  });
-  expect(saved.settled[`${income!.id}:2026-11`]).toEqual({
-    date: "2026-11-10",
-  });
-  expect(saved.reimbursements).toEqual([]);
+  }]);
+  expect(screen.getByText(/Recebido: R\$\s*40,00/)).toBeInTheDocument();
+  expect(screen.getByText(/Falta receber: R\$\s*80,00/)).toBeInTheDocument();
   expect(saved.payments).toEqual([]);
 });

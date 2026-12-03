@@ -23,6 +23,7 @@ import {
   withPurchaseOwners,
 } from "./bank-purchase-owners";
 import type { BankPurchaseOwner } from "../src/lib/bank-feed";
+import { listBankPurchases } from "./bank-purchase-queue";
 const loginSchema = z
   .object({
     email: z.string().trim().toLowerCase().email().max(254),
@@ -190,11 +191,13 @@ export async function createServer(
   }
   app.get("/api/banks", async (request) => {
     const user = await requireAccount(request);
-    return withPurchaseOwners(
-      pool,
-      user.id,
-      bankFeed?.forUser(user.email) ?? { enabled: false },
-    );
+    const view = bankFeed?.forUser(user.email) ?? { enabled: false };
+    if (!view.enabled) return view;
+    const [bankView, purchases] = await Promise.all([
+      withPurchaseOwners(pool, user.id, view),
+      listBankPurchases(pool, user.id),
+    ]);
+    return { ...bankView, ...purchases };
   });
   app.put("/api/banks/purchases/:key/owner", async (request) => {
     const user = await requireAccount(request);

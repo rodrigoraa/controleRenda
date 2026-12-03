@@ -243,7 +243,7 @@ describe("previsão financeira", () => {
       makeEntry({ id: "sistema", amount: 50000 }),
       makeEntry({ id: "rent", amount: 150000, kind: "expense" }),
     ];
-    expect(summarize(s, "2026-11", "2026-11-06")).toMatchObject({
+    expect(summarize(s, "2026-11", "2026-11-05")).toMatchObject({
       available: 100000,
       closing: 400000,
       nextClosing: 700000,
@@ -251,12 +251,13 @@ describe("previsão financeira", () => {
       expenses: 150000,
     });
   });
-  it("mantém pendências vencidas na previsão, sem fingir recebimento", () => {
+  it("mantém receitas vencidas como pendências fora da previsão", () => {
     const s = makeState();
     s.entries = [makeEntry({ repeat: "none" })];
-    expect(summarize(s, "2026-12", "2026-12-06")).toMatchObject({
+    expect(summarize(s, "2026-11", "2026-12-06")).toMatchObject({
       available: 100000,
-      closing: 400000,
+      closing: 100000,
+      pendingIncome: 300000,
     });
   });
   it("usa a data efetiva de um recebimento atrasado", () => {

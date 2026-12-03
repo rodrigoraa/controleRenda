@@ -12,6 +12,7 @@ export type Entry = {
   repeat: "none" | "monthly";
   endMonth?: string;
   installment?: { index: number; total: number; group: string };
+  bankPurchaseKey?: string;
 };
 export type Override = Pick<
   Entry,
@@ -22,6 +23,8 @@ export type Transfer = {
   month: string;
   amount: number;
   date: string;
+  personId?: Person["id"];
+  afterBalanceAnchor?: boolean;
 };
 export type State = {
   version: 1;
@@ -31,21 +34,30 @@ export type State = {
     openingBalance: number;
     invoiceDay: number;
     cardName: string;
+    balanceAnchor?: { date: string; amount: number };
   };
   entries: Entry[];
   overrides: Record<string, Override>;
   skipped: string[];
-  settled: Record<string, { date: string }>;
+  settled: Record<string, { date: string; afterBalanceAnchor?: boolean }>;
   payments: Transfer[];
   reimbursements: Transfer[];
+  bankReviewKeys?: string[];
 };
 export type Occurrence = Entry & {
   key: string;
   month: string;
   settledOn?: string;
+  settledAfterBalanceAnchor?: boolean;
 };
 export type Invoice = {
-  otherParts: { owner: Person["id"]; name: string; amount: number }[];
+  otherParts: {
+    owner: Person["id"];
+    name: string;
+    amount: number;
+    received?: number;
+    toReceive?: number;
+  }[];
   total: number;
   me: number;
   mother: number;

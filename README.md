@@ -132,13 +132,31 @@ mkdir -p backups
 docker compose cp backups:/backups/NOME_DO_ARQUIVO.dump backups/
 ```
 
-Para restaurar um dump:
+Para restaurar um dump, prepare a imagem da versão que será executada após a restauração:
 
 ```bash
+docker compose build app
 sh scripts/restore-db.sh backups/NOME_DO_ARQUIVO.dump
 ```
 
-O script pede a confirmação `RESTAURAR`, para a aplicação e os backups, restaura em uma transação e reinicia os serviços. Em caso de erro, a transação é revertida e a aplicação fica parada para conferência. Todas as sessões do backup são revogadas após a restauração.
+Após a confirmação `RESTAURAR`, o script carrega o dump em um banco temporário, aplica as migrações da imagem e revoga as sessões do backup. A aplicação e os backups continuam em execução durante essa preparação. Depois da validação, o script para os serviços, troca os nomes dos bancos em uma transação e reinicia os serviços. O banco anterior fica preservado com conexões desativadas sob o nome `controle_rollback_…` exibido no terminal. Execute uma restauração ou reversão por vez para evitar reinicializações simultâneas dos serviços.
+
+Se a preparação falhar, o banco ativo continua atendendo. Se a troca falhar, o script tenta reiniciar os serviços no banco ativo. Para voltar ao banco anterior após uma troca concluída, substitua `NOME_DO_BANCO_ANTERIOR` pelo nome exibido pelo script. A reversão também preserva o banco que estava ativo:
+
+```bash
+anterior=NOME_DO_BANCO_ANTERIOR
+atual="controle_revertido_$(date -u +%Y%m%dT%H%M%SZ)"
+docker compose stop app backups &&
+docker compose exec -T db psql -X -U controle_admin -d postgres -v ON_ERROR_STOP=1 \
+  -v anterior="$anterior" -v atual="$atual" <<'SQL' && docker compose up -d --wait app backups
+BEGIN;
+ALTER DATABASE controle RENAME TO :"atual";
+ALTER DATABASE :"atual" ALLOW_CONNECTIONS false;
+ALTER DATABASE :"anterior" RENAME TO controle;
+ALTER DATABASE controle ALLOW_CONNECTIONS true;
+COMMIT;
+SQL
+```
 
 Mantenha também uma cópia privada do `.env`. Não use `docker compose down -v` para atualizar: essa opção remove os volumes de dados.
 

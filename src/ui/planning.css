@@ -125,6 +125,12 @@
   grid-column: auto;
   width: clamp(140px, 20vw, 200px);
 }
+
+.attention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
 .attention-item .mantine-NativeSelect-input {
   min-height: 44px;
 }
@@ -162,7 +168,7 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
   }
-  .attention-item :is(button, .cr-owner-select, .bank-owner) {
+  .attention-item > :is(button, .cr-owner-select, .bank-owner, .attention-actions) {
     grid-column: 1 / -1;
     justify-self: start;
   }

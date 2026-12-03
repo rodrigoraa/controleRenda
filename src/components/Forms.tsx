@@ -3,8 +3,10 @@ import { Button, Checkbox, NativeSelect, TextInput } from "@mantine/core";
 import { ValidatedForm } from "../ui/ValidatedForm";
 import { ArrowDownLeft, ArrowUpRight, Info } from "lucide-react";
 import type { Entry, Occurrence, State, Transfer } from "../lib/types";
+import type { PendingBankPurchase } from "../lib/bank-feed";
 import {
   dateInMonth,
+  dateLabel,
   moneyInput,
   parseMoney,
   monthOf,
@@ -20,6 +22,7 @@ export function EntryForm({
   today,
   state,
   editing,
+  bankPurchase,
   initialMethod = "account",
   onSave,
   onClose,
@@ -29,28 +32,38 @@ export function EntryForm({
   today: string;
   state: State;
   editing?: Occurrence;
+  bankPurchase?: PendingBankPurchase;
   initialMethod?: Entry["method"];
   onSave: (
     entry: Entry,
     count: number,
     settled: boolean,
     settledOn?: string,
+    afterBalanceAnchor?: boolean,
   ) => void;
   onClose: () => void;
   onAddPerson?: AddPerson;
 }) {
   const [kind, setKind] = useState<Entry["kind"]>(editing?.kind ?? "expense");
   const [method, setMethod] = useState<Entry["method"]>(
-    editing?.method ?? initialMethod,
+    editing?.method ?? bankPurchase?.method ?? initialMethod,
   );
-  const [owner, setOwner] = useState<Entry["owner"]>(editing?.owner ?? "me");
+  const [owner, setOwner] = useState<Entry["owner"]>(
+    editing?.owner ?? bankPurchase?.owner ?? "me",
+  );
   const [addingPerson, setAddingPerson] = useState(false);
-  const [description, setDescription] = useState(editing?.description ?? "");
+  const [description, setDescription] = useState(
+    editing?.description ?? bankPurchase?.description ?? "",
+  );
+  const sourceAmount = editing?.amount ?? bankPurchase?.amount;
   const [amount, setAmount] = useState(
-    editing ? moneyInput(editing.amount) : "",
+    sourceAmount === undefined ? "" : moneyInput(sourceAmount),
   );
   const [date, setDate] = useState(
-    editing?.date ?? dateInMonth(month, Number(today.slice(8))),
+    editing?.date ??
+    bankPurchase?.invoiceDate ??
+    bankPurchase?.date ??
+    dateInMonth(month, Number(today.slice(8))),
   );
   const [confirmedDate, setConfirmedDate] = useState(editing?.settledOn ?? "");
   const [category, setCategory] = useState(editing?.category ?? "Outros");
@@ -59,7 +72,15 @@ export function EntryForm({
   );
   const [count, setCount] = useState(1),
     [settled, setSettled] = useState(false),
+    [afterBalanceAnchor, setAfterBalanceAnchor] = useState(!!editing?.settledAfterBalanceAnchor),
     [error, setError] = useState("");
+  const actualDate = editing
+    ? (editing.settledOn ? confirmedDate : undefined)
+    : settled || (bankPurchase && !bankPurchase.awaitingBank)
+      ? (bankPurchase ? date : today)
+      : undefined;
+  const canMarkAfterAnchor = method === "account" &&
+    !!actualDate && actualDate === state.settings.balanceAnchor?.date;
   const categories =
     kind === "income"
       ? ["Salário", "Bolsa", "Sistema vendido", "Outros"]
@@ -105,22 +126,29 @@ export function EntryForm({
       count,
       settled,
       editing?.settledOn ? confirmedDate : undefined,
+      canMarkAfterAnchor ? afterBalanceAnchor : undefined,
     );
   };
   return (
     <Modal
-      title={editing ? "Editar lançamento" : "Novo lançamento"}
+      title={editing ? "Editar lançamento" : bankPurchase ? "Registrar compra" : "Novo lançamento"}
       subtitle={
         editing
           ? editing.installment
             ? "Data e valor valem só para esta parcela. Mudar o responsável vale para toda a compra."
             : "Altere este lançamento. Outros meses mantêm os dados cadastrados."
-          : "Poucos detalhes. Tudo organizado."
+          : bankPurchase
+            ? bankPurchase.method === "account"
+              ? bankPurchase.awaitingBank
+                ? "A compra está pendente no banco. Confirme o pagamento se o dinheiro já saiu."
+                : "A compra será lançada como despesa paga na conta manual."
+              : `Compra de ${dateLabel(bankPurchase.date)}. Confira o mês da fatura do cartão manual.`
+            : "Poucos detalhes. Tudo organizado."
       }
       onClose={onClose}
     >
       <ValidatedForm onSubmit={submit} className="cr-form">
-        {!editing && (
+        {!editing && !bankPurchase && (
           <div className="cr-kind-toggle">
             <Button
               type="button"
@@ -193,13 +221,13 @@ export function EntryForm({
                   ? editing
                     ? "Data na fatura"
                     : "Data na primeira fatura"
-                  : "Data prevista"}
+                  : bankPurchase ? "Data da movimentação" : "Data prevista"}
               </>
             }
             required
             type="date"
             min={`${state.settings.initialMonth}-01`}
-            max="2099-12-31"
+            max={bankPurchase && method === "account" && actualDate ? today : "2099-12-31"}
             value={date}
             onChange={(e) => setDate(e.target.value)}
           />
@@ -249,7 +277,7 @@ export function EntryForm({
               className="cr-field"
               label={<>Forma de pagamento</>}
               value={method}
-              disabled={!!editing}
+              disabled={!!editing || !!bankPurchase}
               onChange={(e) => {
                 setMethod(e.target.value as Entry["method"]);
                 if (e.target.value === "account") setCount(1);
@@ -311,7 +339,7 @@ export function EntryForm({
             className="cr-field"
             label={<>Repetição</>}
             value={repeat}
-            disabled={!!editing || count > 1}
+            disabled={!!editing || !!bankPurchase || count > 1}
             onChange={(e) => setRepeat(e.target.value as Entry["repeat"])}
           >
             <option value="none">Só desta vez</option>
@@ -354,6 +382,7 @@ export function EntryForm({
         {method === "card" &&
           kind === "expense" &&
           !editing &&
+          !bankPurchase &&
           repeat === "none" && (
             <NativeSelect
               className="cr-field"
@@ -373,7 +402,9 @@ export function EntryForm({
             <Info size={16} />
             {editing
               ? "O mês da data escolhida define a fatura desta compra. Pagamentos e repasses já registrados permanecem na fatura original."
-              : "O mês da data escolhida é o mês da fatura. As parcelas seguintes entram nos próximos meses."}
+              : bankPurchase
+                ? "O mês da data escolhida define em qual fatura o valor será lançado."
+                : "O mês da data escolhida é o mês da fatura. As parcelas seguintes entram nos próximos meses."}
           </p>
         )}
         {!editing && method === "card" && count > 1 && (
@@ -382,7 +413,7 @@ export function EntryForm({
             compra.
           </p>
         )}
-        {!editing && method === "account" && (
+        {!editing && (!bankPurchase || bankPurchase.awaitingBank) && method === "account" && (
           <Checkbox
             className="cr-checkbox"
             checked={settled}
@@ -392,7 +423,15 @@ export function EntryForm({
                 ? "Já recebi este valor"
                 : "Já paguei este valor"
             }
-            description="Registrar com a data de hoje."
+            description={bankPurchase ? "Use a data em que o dinheiro saiu da conta." : "Registrar com a data de hoje."}
+          />
+        )}
+        {canMarkAfterAnchor && (
+          <Checkbox
+            className="cr-checkbox"
+            checked={afterBalanceAnchor}
+            onChange={(event) => setAfterBalanceAnchor(event.target.checked)}
+            label="O dinheiro entrou ou saiu depois que informei o saldo"
           />
         )}
         {error && (
@@ -456,13 +495,12 @@ export function BalanceForm({
           label="Saldo negativo"
         />
         <p className="field-note">
-          O ajuste considera as movimentações já confirmadas e corrige o ponto
-          de partida, sem registrar uma nova receita. Você pode informar zero ou
-          um saldo negativo.
+          Movimentos de hoje ou anteriores já fazem parte desse valor. Ao lançar
+          outro movimento de hoje, você pode indicar que aconteceu depois do ajuste.
         </p>
         <p className="field-note">
-          Lançamentos pendentes continuam nas previsões. Se um valor já entrou
-          ou saiu da conta, confirme esse lançamento antes de ajustar o saldo.
+          Despesas pendentes continuam nas previsões. Você pode informar zero
+          ou um saldo negativo.
         </p>
         {error && (
           <p role="alert" className="form-error">
@@ -506,11 +544,18 @@ export function SettingsForm({
     const negative = balance.trim().startsWith("-"),
       value = parseMoney(balance.trim().replace(/^-/, "").trim());
     if (value === null) return setError("Informe um saldo válido.");
+    const openingBalance = negative ? -value : value;
+    const previous = state.settings;
     onSave({
       initialMonth: month,
-      openingBalance: negative ? -value : value,
+      openingBalance,
       invoiceDay: day,
       cardName: name.trim(),
+      ...(previous.balanceAnchor &&
+        openingBalance === previous.openingBalance &&
+        month === previous.initialMonth
+        ? { balanceAnchor: previous.balanceAnchor }
+        : {}),
     });
   }
   return (
@@ -598,6 +643,7 @@ export function TransferForm({
   month,
   today,
   initialMonth,
+  balanceAnchorDate,
   onSave,
   onClose,
 }: {
@@ -607,6 +653,7 @@ export function TransferForm({
   month: string;
   today: string;
   initialMonth: string;
+  balanceAnchorDate?: string;
   onSave: (value: Transfer) => void;
   onClose: () => void;
 }) {
@@ -614,6 +661,7 @@ export function TransferForm({
       maximum === undefined ? "" : moneyInput(maximum),
     ),
     [date, setDate] = useState(today),
+    [afterBalanceAnchor, setAfterBalanceAnchor] = useState(false),
     [error, setError] = useState("");
   const isPayment = mode === "payment";
   function submit(e: FormEvent) {
@@ -629,7 +677,10 @@ export function TransferForm({
           ? "Informe um valor maior que zero, com até duas casas decimais."
           : `Informe um valor entre R$ 0,01 e ${money(maximum)}.`,
       );
-    onSave({ id: crypto.randomUUID(), month, amount: cents, date });
+    onSave({
+      id: crypto.randomUUID(), month, amount: cents, date,
+      ...(date === balanceAnchorDate && afterBalanceAnchor ? { afterBalanceAnchor: true } : {}),
+    });
   }
   return (
     <Modal
@@ -646,7 +697,7 @@ export function TransferForm({
         mode === "settle"
           ? "Confirme o dia em que o dinheiro entrou ou saiu."
           : receivedFrom
-            ? "Informe o valor que recebeu. O repasse aparece em Lançamentos como receita confirmada."
+            ? `Fatura de ${monthLabel(month)}. Registre o valor que recebeu desta pessoa.`
             : `Fatura de ${monthLabel(month)}. Registre somente o valor que realmente foi transferido.`
       }
       onClose={onClose}
@@ -675,6 +726,14 @@ export function TransferForm({
           value={date}
           onChange={(e) => setDate(e.target.value)}
         />
+        {date === balanceAnchorDate && (
+          <Checkbox
+            className="cr-checkbox"
+            checked={afterBalanceAnchor}
+            onChange={(event) => setAfterBalanceAnchor(event.target.checked)}
+            label="O dinheiro entrou ou saiu depois que informei o saldo"
+          />
+        )}
         {error && (
           <p role="alert" className="form-error">
             {error}

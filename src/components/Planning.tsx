@@ -8,7 +8,11 @@ import {
   monthLabel,
 } from "../lib/finance";
 import type { collectAttention } from "../lib/attention";
-import { bankNames, type unassignedBankPurchases } from "../lib/bank-feed";
+import {
+  bankNames,
+  type PendingBankPurchase,
+  type unassignedBankPurchases,
+} from "../lib/bank-feed";
 import {
   BankPurchaseOwnerSelect,
   type SaveBankPurchaseOwner,
@@ -209,9 +213,14 @@ function AttentionGroup<T>({
 export function AttentionPage({
   attention,
   bankPurchases,
+  pendingBankPurchases,
+  dismissedBankPurchases,
   bankStatus,
   bankListChanged,
   onBankAssign,
+  onBankRegister,
+  onBankDismiss,
+  onBankRestore,
   today,
   people,
   saving,
@@ -222,9 +231,14 @@ export function AttentionPage({
 }: {
   attention: ReturnType<typeof collectAttention>;
   bankPurchases: ReturnType<typeof unassignedBankPurchases>;
+  pendingBankPurchases: PendingBankPurchase[];
+  dismissedBankPurchases: PendingBankPurchase[];
   bankStatus?: string;
   bankListChanged: boolean;
   onBankAssign: SaveBankPurchaseOwner;
+  onBankRegister: (purchase: PendingBankPurchase) => void;
+  onBankDismiss: (purchaseKey: string) => void;
+  onBankRestore: (purchaseKey: string) => void;
   today: string;
   people: State["people"];
   saving: boolean;
@@ -242,6 +256,8 @@ export function AttentionPage({
   if (
     !attention.total &&
     bankPurchases.length === 0 &&
+    pendingBankPurchases.length === 0 &&
+    dismissedBankPurchases.length === 0 &&
     !bankStatus &&
     !bankListChanged
   )
@@ -265,6 +281,42 @@ export function AttentionPage({
         </Alert>
       )}
       <AttentionGroup
+        title="Compras para registrar"
+        items={pendingBankPurchases}
+        renderItem={(purchase) => (
+          <li className="attention-item" key={purchase.purchaseKey}>
+            <div>
+              <strong>{purchase.description}</strong>
+              <small>
+                {bankNames[purchase.institution]} ·{" "}
+                {purchase.method === "account" ? "Débito" : "Crédito"} ·{" "}
+                {dateLabel(purchase.date)}
+                {purchase.awaitingBank && " · Pendente no banco"}
+              </small>
+            </div>
+            <strong>{money(purchase.amount)}</strong>
+            <div className="attention-actions">
+              <Button
+                variant="default"
+                disabled={saving}
+                aria-label={`Registrar compra ${purchase.description}`}
+                onClick={() => onBankRegister(purchase)}
+              >
+                Registrar compra
+              </Button>
+              <Button
+                variant="subtle"
+                disabled={saving}
+                aria-label={`Dispensar compra ${purchase.description}`}
+                onClick={() => onBankDismiss(purchase.purchaseKey)}
+              >
+                Dispensar
+              </Button>
+            </div>
+          </li>
+        )}
+      />
+      <AttentionGroup
         title="Compras dos bancos sem responsável"
         items={bankPurchases}
         renderItem={(purchase) => (
@@ -284,6 +336,32 @@ export function AttentionPage({
           </li>
         )}
       />
+      {dismissedBankPurchases.length > 0 && (
+        <details className="panel">
+          <summary>Compras dispensadas</summary>
+          <AttentionGroup
+            title="Restaurar compras"
+            items={dismissedBankPurchases}
+            renderItem={(purchase) => (
+              <li className="attention-item" key={purchase.purchaseKey}>
+                <div>
+                  <strong>{purchase.description}</strong>
+                  <small>{bankNames[purchase.institution]} · {dateLabel(purchase.date)}</small>
+                </div>
+                <strong>{money(purchase.amount)}</strong>
+                <Button
+                  variant="default"
+                  disabled={saving}
+                  aria-label={`Restaurar compra ${purchase.description}`}
+                  onClick={() => onBankRestore(purchase.purchaseKey)}
+                >
+                  Voltar para pendências
+                </Button>
+              </li>
+            )}
+          />
+        </details>
+      )}
       <AttentionGroup
         title="Movimentações a confirmar"
         items={attention.movements}

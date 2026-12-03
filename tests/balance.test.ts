@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
-import { occurrences, summarize, withCurrentBalance } from "../src/lib/finance";
+import {
+  occurrences,
+  projectDailyBalance,
+  simulatePurchase,
+  summarize,
+  withCurrentBalance,
+} from "../src/lib/finance";
 import { createEmptyState, parseBackup } from "../src/lib/validation";
 import type { Entry } from "../src/lib/types";
 const entry = (changes: Partial<Entry> = {}): Entry => ({
@@ -14,6 +20,93 @@ const entry = (changes: Partial<Entry> = {}): Entry => ({
   repeat: "monthly",
   ...changes,
 });
+it.each(["2026-11-08", "2026-11-09"])(
+  "mantém a conciliação ao registrar um débito já incluído em %s",
+  (date) => {
+    const state = withCurrentBalance(
+      createEmptyState("2026-11"),
+      90000,
+      "2026-11-09",
+    );
+    state.entries = [
+      entry({ id: "old", date, kind: "expense", amount: 10000, repeat: "none" }),
+      entry({
+        id: "next",
+        date: "2026-11-10",
+        kind: "expense",
+        amount: 5000,
+        repeat: "none",
+      }),
+    ];
+    state.settled["old:2026-11"] = { date };
+    state.settled["next:2026-11"] = { date: "2026-11-10" };
+
+    expect(summarize(state, "2026-11", "2026-11-09")).toMatchObject({
+      available: 90000,
+      closing: 85000,
+      confirmedOutflows: 10000,
+    });
+    expect(summarize(state, "2026-11", "2026-11-10").available).toBe(85000);
+    const daily = projectDailyBalance(state, "2026-11-09", "2026-11-30");
+    expect(daily.starting).toBe(90000);
+    expect(daily.days.at(-1)?.closing).toBe(85000);
+    const simulation = simulatePurchase(
+      state,
+      { amount: 1000, method: "account", month: "2026-11", count: 1 },
+      "2026-11-09",
+    );
+    expect(simulation.months[0]).toEqual({
+      month: "2026-11",
+      baseline: 85000,
+      projected: 84000,
+    });
+  },
+);
+it("inclui um movimento do mesmo dia registrado após o saldo informado", () => {
+  const today = "2026-11-09";
+  const state = withCurrentBalance(createEmptyState("2026-11"), 90000, today);
+  state.entries = [
+    entry({ id: "credit", date: today, amount: 30000, repeat: "none" }),
+    entry({
+      id: "debit",
+      date: today,
+      kind: "expense",
+      amount: 5000,
+      repeat: "none",
+    }),
+  ];
+  state.settled["credit:2026-11"] = { date: today, afterBalanceAnchor: true };
+  state.settled["debit:2026-11"] = { date: today, afterBalanceAnchor: true };
+
+  expect(summarize(state, "2026-11", today)).toMatchObject({
+    available: 115000,
+    closing: 115000,
+    confirmedInflows: 30000,
+    confirmedOutflows: 5000,
+  });
+  expect(projectDailyBalance(state, today, "2026-11-30").starting).toBe(115000);
+});
+
+it("absorve os movimentos já marcados ao conciliar novamente no mesmo dia", () => {
+  const today = "2026-11-09";
+  const state = withCurrentBalance(createEmptyState("2026-11"), 90000, today);
+  state.entries = [
+    entry({
+      id: "debit",
+      date: today,
+      kind: "expense",
+      amount: 10000,
+      repeat: "none",
+    }),
+  ];
+  state.settled["debit:2026-11"] = { date: today, afterBalanceAnchor: true };
+
+  const adjusted = withCurrentBalance(state, 80000, today);
+  expect(adjusted.settled["debit:2026-11"]).toEqual({ date: today });
+  expect(summarize(adjusted, "2026-11", today).available).toBe(80000);
+  expect(state.settled["debit:2026-11"].afterBalanceAnchor).toBe(true);
+});
+
 it("separa resultado mensal e saldo acumulado com renda começando no próximo mês", () => {
   const state = createEmptyState("2026-11");
   state.settings.openingBalance = 38003;
@@ -150,4 +243,20 @@ it("recusa ajuste que produziria saldo inicial fora do limite sem alterar o orç
   state.settled["salary:2026-11"] = { date: "2026-11-05" };
   expect(() => withCurrentBalance(state, -1, "2026-11-09")).toThrow(/limite/);
   expect(state.settings.openingBalance).toBe(0);
+});
+
+it("conta pagamento de fatura e repasse marcados como posteriores ao saldo", () => {
+  const date = "2026-11-09";
+  const state = withCurrentBalance(createEmptyState("2026-11"), 90000, date);
+  state.payments = [{
+    id: "fatura", amount: 10000, month: "2026-11", date, afterBalanceAnchor: true,
+  }];
+  state.reimbursements = [{
+    id: "repasse", amount: 4000, month: "2026-11", date, afterBalanceAnchor: true,
+  }];
+  expect(summarize(state, "2026-11", date).available).toBe(84000);
+  const reconciled = withCurrentBalance(state, 84000, date);
+  expect(reconciled.payments[0].afterBalanceAnchor).toBeUndefined();
+  expect(reconciled.reimbursements[0].afterBalanceAnchor).toBeUndefined();
+  expect(summarize(reconciled, "2026-11", date).available).toBe(84000);
 });
