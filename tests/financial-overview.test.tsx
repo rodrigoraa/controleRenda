@@ -235,6 +235,13 @@ it("mostra débito e crédito do mesmo banco juntos quando há um de cada", asyn
   expect(manual).not.toHaveTextContent("R$ 1,44");
   expect(screen.queryByRole("region", { name: "Nubank (Conta corrente)" })).toBeNull();
 
+  const overviewBalance = screen.getByRole("region", { name: "Saldo disponível hoje" });
+  expect(overviewBalance).toHaveTextContent("R$ 58,70");
+  expect(overviewBalance).toHaveTextContent("Saldo confirmado no orçamento");
+  expect(overviewBalance).not.toHaveTextContent("R$ 1,44");
+  expect(screen.getByRole("group", { name: "Saldo total nas contas conectadas" }))
+    .toHaveTextContent("R$ 1,44");
+
   const confirmed = screen.getByRole("group", { name: "Saídas confirmadas no orçamento" });
   expect(confirmed).toHaveTextContent("R$ 200,00");
   const bankMovements = screen.getByRole("region", { name: "Movimentações nas contas conectadas" });

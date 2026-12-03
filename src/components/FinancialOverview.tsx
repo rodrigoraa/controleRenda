@@ -136,7 +136,7 @@ export function FinancialOverview({
   const bankBalance = balances.length
     ? balances.reduce((sum, balance) => sum + balance, 0)
     : null;
-  const balance = bankBalance ?? currentSummary.available;
+  const balance = currentSummary.available;
 
   const linkedBills = banks.flatMap(({ accounts, institution }) =>
     accounts.flatMap((account, accountIndex) =>
@@ -291,6 +291,34 @@ export function FinancialOverview({
               Meus Cartões e Contas
             </h2>
           </div>
+          {bankBalance !== null && (
+            <div
+              className="fo-bank-balance"
+              role="group"
+              aria-labelledby="fo-bank-balance"
+            >
+              <span id="fo-bank-balance">Saldo total nas contas conectadas</span>
+              <strong>{money(bankBalance)}</strong>
+              {bankError && <small>Exibindo o último saldo recebido.</small>}
+              {oldestProviderTime ? (
+                <small>
+                  Dados dos bancos até{" "}
+                  <time dateTime={oldestProviderTime}>
+                    {bankDate.format(new Date(oldestProviderTime))}
+                  </time>
+                </small>
+              ) : (
+                <small>Horário da atualização bancária indisponível.</small>
+              )}
+              {partialBalance && <small>Saldo parcial. Algumas contas podem estar indisponíveis.</small>}
+            </div>
+          )}
+          {bankRead?.enabled &&
+            bankRead.status === "ready" &&
+            bankBalance === null &&
+            !bankError && (
+              <p className="fo-card-meta">Nenhum saldo bancário disponível nesta consulta.</p>
+            )}
         </div>
 
         <div className="fo-all-cards-grid">
@@ -531,10 +559,9 @@ export function FinancialOverview({
                 <Wallet size={16} aria-hidden="true" /> Saldo disponível hoje
               </h3>
               <p className="fo-card-desc">
-                {bankBalance === null
-                  ? "Saldo confirmado no orçamento"
-                  : "Saldo informado pelos bancos"}
+                Saldo confirmado no orçamento
               </p>
+              <small>Inclui o saldo inicial ou o último ajuste.</small>
             </div>
             <div className="fo-card-box-amount">
               <strong
@@ -543,37 +570,9 @@ export function FinancialOverview({
                 {money(balance)}
               </strong>
             </div>
-            {bankError && bankBalance !== null && (
-              <p className="fo-card-meta">Exibindo o último saldo recebido.</p>
-            )}
-            {bankBalance !== null && (
-              <>
-                {oldestProviderTime ? (
-                  <p className="fo-card-meta">
-                    Dados dos bancos até{" "}
-                    <time dateTime={oldestProviderTime}>
-                      {bankDate.format(new Date(oldestProviderTime))}
-                    </time>
-                  </p>
-                ) : (
-                  <p className="fo-card-meta">Horário da atualização bancária indisponível.</p>
-                )}
-                {partialBalance && (
-                  <p className="fo-card-meta">Saldo parcial. Algumas contas podem estar indisponíveis.</p>
-                )}
-              </>
-            )}
-            {bankRead?.enabled &&
-              bankRead.status === "ready" &&
-              bankBalance === null &&
-              !bankError && (
-                <p className="fo-card-meta">Nenhum saldo bancário disponível nesta consulta.</p>
-              )}
             <div className="fo-card-box-action">
               <UnstyledButton className="text-button" onClick={onBalance}>
-                {bankBalance === null
-                  ? "Informar saldo de hoje"
-                  : "Ajustar saldo do orçamento"}
+                Informar saldo de hoje
               </UnstyledButton>
             </div>
           </section>

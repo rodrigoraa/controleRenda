@@ -145,6 +145,21 @@
   margin: 4px 0 0;
 }
 
+.fo-bank-balance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 8px;
+  color: var(--cr-muted);
+  font-size: 0.875rem;
+}
+
+.fo-bank-balance strong {
+  color: var(--cr-ink);
+  font-variant-numeric: tabular-nums;
+}
+
 .fo-all-cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));

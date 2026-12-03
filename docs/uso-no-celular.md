@@ -49,7 +49,7 @@ A correção afeta somente o lançamento escolhido: as demais parcelas e as pró
 
 ## Entender o resumo
 
-Em **Visão Geral**, o seletor muda o mês de Entradas e saídas, das faturas e da previsão. **Saldo disponível hoje** fica na data atual. Mostra o último saldo informado pelos bancos quando disponível e o saldo confirmado do orçamento nos demais casos.
+Em **Visão Geral**, o seletor muda o mês das faturas e das previsões. **Saldo disponível hoje** mostra o saldo confirmado da conta manual. As entradas e saídas confirmadas ao lado mostram os movimentos do mês atual. O saldo também considera o saldo inicial ou o último ajuste. Veja o total informado pelos bancos em **Meus Cartões e Contas**.
 
 As entradas e saídas confirmadas vêm do orçamento manual. Com extrato bancário completo para o mês, a tela também mostra as movimentações das contas conectadas, com Pix e transferências classificados pelo banco em um grupo próprio. Use **Pendências** para registrar as compras no orçamento. Em **Bancos**, você pode corrigir o responsável de uma compra.
 
