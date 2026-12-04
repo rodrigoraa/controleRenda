@@ -10,6 +10,7 @@
     "test": "npm run test:unit && npm run test:server",
     "test:watch": "vitest",
     "typecheck": "tsc -b --pretty false && tsc -p tsconfig.server.json --pretty false",
+    "lint": "tsc -p tsconfig.json --noUnusedLocals --noUnusedParameters --pretty false && tsc -p tsconfig.server.json --noUnusedLocals --noUnusedParameters --pretty false",
     "dev:web": "vite --host 0.0.0.0",
     "dev:server": "tsx watch server/index.ts",
     "start": "node dist-server/index.js",

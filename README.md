@@ -1,19 +1,19 @@
 # Controle Renda
 
-Sistema financeiro pessoal em português, com **login, PostgreSQL e instalação no seu servidor Linux**. Mostra quanto deve sobrar neste mês e no próximo, incluindo salário, bolsa, recebimentos mensais e cartão compartilhado com a mãe.
+Sistema financeiro pessoal em português, com **login, PostgreSQL e instalação no seu servidor Linux**. Mostra quanto dinheiro está disponível, o que falta pagar e quanto deve sobrar nos próximos meses.
 
 ## Funcionalidades
 
-- Receitas e despesas únicas ou mensais recorrentes.
-- Compras parceladas, com valores exatos em centavos.
-- Cartão com responsáveis: **eu**, **minha mãe** e **a identificar**.
-- Fatura completa, parte de cada pessoa, repasses e pagamentos parciais.
-- Saldo disponível separado das previsões; sobra acumulada para o mês seguinte e projeção de seis meses.
+- Quatro áreas principais: **Início**, **Movimentações**, **Cartões** e **Futuro**.
+- Contas e cartões individualizados, com controle manual ou integração MeuPluggy.
+- Compras bancárias e manuais no mesmo extrato, com revisão de possíveis duplicidades e identificação de responsáveis.
+- Faturas, parcelas em centavos, pagamentos, repasses e receitas e despesas recorrentes.
+- Projeções de 3, 6 ou 12 meses, com menor saldo por mês e simulador de compras.
 - Login privado, troca de senha, logout e revogação de sessões.
-- Dados no PostgreSQL, acessíveis em diferentes aparelhos. Atualização ao voltar à aba ou a cada 30 segundos, quando não há formulário aberto.
+- Dados no PostgreSQL, acessíveis em diferentes aparelhos. A interface atualiza ao voltar à aba ou a cada minuto enquanto a página está visível.
 - Proteção contra sobrescrever uma revisão mais nova em outro aparelho ou aba.
-- Importação da versão local anterior e de backups JSON, com confirmação.
-- Backup automático do PostgreSQL, scripts de backup/restauração e modo de exemplo separado dos dados reais.
+- Importação do orçamento legado e de backups JSON anteriores, com confirmação.
+- Backup automático do PostgreSQL e scripts de backup e restauração.
 
 ## Instalar no servidor Linux
 
@@ -77,27 +77,16 @@ A aplicação confia em um único salto de proxy e só está exposta na interfac
 
 ## Uso inicial
 
-1. Em **Configurações e dados**, defina o mês, o cartão e o vencimento. Em **Visão Geral → Informar saldo de hoje**, informe o valor da conta.
-2. Cadastre salário, bolsa e pagamento do sistema como **Receita → Todo mês**, conferindo a data do primeiro recebimento.
-3. Cadastre contas e compras. No cartão, a data pertence ao mês da primeira fatura; informe o valor total para parcelar.
-4. Identifique as compras da sua mãe e registre o Pix quando entrar. Registre o pagamento da fatura separadamente.
-5. Consulte o saldo previsto e avance o mês para ver recorrências e parcelas.
+1. Em **Configurações**, cadastre as contas e os cartões manuais ou confira a integração. Selecione as contas que entram no saldo disponível.
+2. Use **Novo lançamento** para registrar compras, receitas, despesas previstas, repasses, transferências e pagamentos. Em **Mais opções**, informe categoria, observações e recorrência.
+3. Identifique quem fez as compras em **Início** e revise possíveis vínculos em **Movimentações**. Compras sincronizadas já participam do controle.
+4. Abra **Cartões** para conferir a fatura e **Futuro** para simular uma compra e examinar a projeção mês a mês.
 
-Para usar o saldo que está na conta agora, confirme os movimentos já realizados antes de usar **Informar saldo de hoje**. Para uma renda que começa no próximo mês, crie uma receita com repetição **Todo mês** e toque em **A partir do próximo mês**. O saldo final previsto acumula os meses anteriores; o resultado de cada mês aparece separado. Veja o [guia de uso](docs/uso-no-celular.md).
-
-Os dados da versão antiga podem ser trazidos com **Importar dados deste navegador**, quando existirem no mesmo endereço e navegador, ou com **Importar backup** usando um JSON exportado anteriormente. A importação substitui o orçamento da conta após confirmação; os dados locais antigos são preservados.
-
-Cada conta criada tem seu próprio orçamento. Atribuir uma compra à mãe identifica o responsável financeiro; não dá acesso à conta nem compartilha o orçamento com outro login.
-
-Também é possível cadastrar outras pessoas no campo de responsável e filtrar lançamentos por pessoa, situação e faixa de valor, com ordenação por maior/menor valor ou data. Na lixeira de uma compra parcelada, escolha excluir só a parcela ou a compra inteira. Veja o [guia de uso no celular](docs/uso-no-celular.md) para os passos e o tratamento dos repasses.
-
-A [auditoria de lógica de 9 de novembro](docs/auditoria-logica-2026-11-09.md) registra os cenários conferidos e as correções para conflitos entre abas, confirmações desatualizadas e troca de conta. Recarregue as abas após atualizar o servidor para usar a identificação de conta exigida pela API.
-
-A [correção de sessão de 10 de novembro](docs/correcao-sessao-2026-11-10.md) evita retornar ao login por respostas antigas ou falhas temporárias e distingue uma página desatualizada de uma sessão expirada.
+**Configurações → Dados e backups** permite importar o orçamento legado deste navegador ou de um arquivo JSON anterior. A importação substitui o orçamento legado após confirmação.
 
 ## Conta e senha
 
-Troque a senha em **Configurações e dados → Minha conta**. A troca encerra as outras sessões. Sessões também expiram em 14 dias.
+Troque a senha em **Configurações → Minha conta**. A troca encerra as outras sessões. Sessões também expiram em 14 dias.
 
 Se esquecer a senha, o administrador pode redefini-la no servidor:
 
@@ -109,10 +98,8 @@ A redefinição pede e-mail e nova senha oculta e revoga todas as sessões. Recu
 
 ## Backups
 
-Existem dois tipos:
-
-- **JSON pela interface:** exporta somente o orçamento da conta. Permite importar na mesma conta ou migrar seus dados.
-- **PostgreSQL completo:** inclui contas, configurações e todos os orçamentos. É o backup usado para recuperar o servidor.
+- **Exportação pela interface:** gera um JSON das movimentações para consulta. Arquivos legados da versão anterior podem ser importados pela interface.
+- **Backup completo do PostgreSQL:** inclui usuários, orçamentos, movimentações v2, faturas e decisões. Use-o para recuperar o servidor.
 
 O serviço `backups` gera um dump consistente ao iniciar e a cada 24 horas, mantém aproximadamente 14 dias e tenta novamente após cinco minutos se falhar. Os arquivos ficam no volume Docker `backup_data`.
 
@@ -162,6 +149,8 @@ Mantenha também uma cópia privada do `.env`. Não use `docker compose down -v`
 
 ## Atualizar
 
+Para instalar esta refatoração em uma instalação existente, siga a [validação da cópia e o procedimento de reversão](docs/controle-financeiro-v2.md#validação-antes-de-produção). Em atualizações rotineiras já aprovadas, use os comandos abaixo.
+
 ```bash
 sh scripts/backup.sh
 git pull --ff-only
@@ -191,25 +180,25 @@ O Vite serve a interface na porta 5173 e encaminha `/api` para o backend na port
 npm test              # testes da interface, regras financeiras e API com PostgreSQL real
 npm run test:unit     # somente os testes que não dependem de PostgreSQL
 npm run test:server   # integração: exige TEST_DATABASE_URL
+npm run typecheck     # tipos no navegador e no servidor
+npm run lint          # verificações estáticas de parâmetros e símbolos não usados
 npm run build         # TypeScript + frontend + backend
 ```
 
-Os testes de integração criam/removem apenas suas contas de teste, mas **TEST_DATABASE_URL deve apontar para um banco exclusivo de testes**. O GitHub Actions fornece PostgreSQL separado e executa a suíte completa e o build.
+**TEST_DATABASE_URL deve apontar para um banco exclusivo de testes.** A suíte cria contas de teste e um esquema temporário para validar a migração a partir da versão anterior. O GitHub Actions fornece PostgreSQL separado e executa a suíte completa e o build.
 
 ## Como as previsões funcionam
 
-Todos os valores são inteiros em centavos. O saldo inicial é o valor no começo do mês inicial. O disponível considera somente movimentações confirmadas até hoje. O fechamento previsto considera entradas e saídas cadastradas até o fim de cada mês, inclusive pendências anteriores.
-
-A compra no cartão compõe a fatura; o pagamento da fatura é a saída, sem descontar a compra novamente. O repasse da mãe entra separadamente, previsto no vencimento enquanto pendente e na data real quando registrado. Compras a identificar permanecem na fatura integral, sem gerar repasse fictício.
-
-Novos gastos alteram as previsões. Mercado, combustível e outras despesas variáveis precisam ser cadastrados para entrar no cálculo. O fechamento positivo não garante saldo suficiente em todos os dias do mês.
+As previsões usam valores em centavos e partem do saldo disponível hoje. O saldo final de cada mês passa para o próximo. Compras no crédito compõem a fatura. O pagamento da fatura afeta o caixa. O cenário principal exclui repasses de terceiros ainda não recebidos. Em **Futuro**, inclua repasses programados para comparar os cenários e conferir o menor saldo em cada mês.
 
 ## Estrutura
 
 - `server/`: API, autenticação, repositório PostgreSQL, migrações e administração de contas.
 - `src/Application.tsx`: sessão e acesso à aplicação.
-- `src/App.tsx`: telas financeiras.
-- `src/lib/finance.ts`: regras, calendário, parcelas e projeções.
+- `src/components/LedgerApp.tsx`: indicadores, extrato, faturas e projeções.
+- `src/lib/ledger.ts`: regras financeiras, parcelas, saldo e projeções v2.
+- `src/lib/ledger-legacy.ts`: leitura do orçamento anterior no modelo unificado.
+- `src/App.tsx` e `src/lib/finance.ts`: interface e regras do modo legado.
 - `src/lib/validation.ts`: validação compartilhada entre navegador e servidor.
 - `src/lib/api.ts`: comunicação autenticada e controle de revisão.
 - `src/lib/storage.ts`: compatibilidade para leitura/migração da versão local anterior.
@@ -218,15 +207,15 @@ Novos gastos alteram as previsões. Mercado, combustível e outras despesas vari
 
 As senhas são derivadas com scrypt; tokens de sessão são aleatórios e só seu hash fica no banco. Cookies usam HttpOnly, SameSite e Secure no domínio HTTPS. A API valida origem e dados, limita tentativas de login e isola cada orçamento pelo usuário autenticado. A conta do banco usada pela aplicação não é superusuária.
 
-O registro dos testes executados e dos limites de verificação desta entrega está em [docs/validacao-servidor.md](docs/validacao-servidor.md).
+Consulte a [arquitetura, a migração e os limites da integração](docs/controle-financeiro-v2.md).
 
 ## Uso no celular
 
-Navegação inferior, inclusão rápida, lançamentos em cartões, controles maiores e formulários adaptados à área visível da tela. Veja o [guia e as imagens do celular](docs/uso-no-celular.md).
+A navegação inferior reúne as quatro áreas. Use **Novo lançamento** para cadastrar uma compra e **Compras a identificar** para escolher a pessoa. O [guia anterior](docs/uso-no-celular.md) documenta a interface disponível no modo legado.
 
 ## Sistema visual
 
-A interface usa **Mantine**, com tema compartilhado, fontes locais, formulários acessíveis e navegação para celular. O resumo separa o dinheiro confirmado das previsões e explica a composição do saldo. No telefone, filtros ficam em **Filtros e ordenação**; listas têm até 20 registros por página.
+A interface usa **Mantine**, com tema compartilhado, fontes locais, formulários acessíveis e navegação para celular. Os indicadores podem ser expandidos para mostrar sua composição.
 
 - [Como usar no celular](docs/uso-no-celular.md)
 - [Revisão da interface e verificação](docs/interface-mantine-2026-11-10.md)

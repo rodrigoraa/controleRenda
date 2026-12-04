@@ -40,7 +40,7 @@ Com o banco já em execução, recrie somente o aplicativo. Quem usa `cloudflare
 docker compose -f compose.yaml up -d --build --no-deps app
 ```
 
-Entre no Controle Renda com o e-mail configurado e abra **Bancos**. O servidor lê os dados disponíveis no MeuPluggy ao iniciar e a cada 15 minutos. A tela Bancos mostra o horário da última atualização informada pelo provedor. A consulta dos saldos, faturas e movimentações fica em memória. Bancos apresenta o saldo das contas em reais e até 25 movimentações por conta dos últimos 32 dias. A Visão Geral usa até três faturas por cartão, quando o banco disponibiliza esses dados.
+Entre no Controle Renda com o e-mail configurado e abra **Configurações → Conexões bancárias**. O servidor lê os dados disponíveis no MeuPluggy ao iniciar e a cada 15 minutos. As movimentações válidas são importadas para **Movimentações** e os saldos e faturas alimentam os indicadores. O saldo de referência mostra a data informada pelo provedor e sinaliza leituras antigas ou incompletas.
 
 Se o titular precisar renovar a autorização, faça isso no MeuPluggy. Para desligar a leitura no Controle Renda, defina `BANK_SYNC_ENABLED=false` e recrie o aplicativo. Para parar o compartilhamento com o provedor, revogue também o consentimento no MeuPluggy ou no banco.
 
@@ -58,12 +58,8 @@ Essa consulta filtra conectores oficiais de cada banco. Ela não verifica a cobe
 
 ## Conciliação com o orçamento
 
-Em **Pendências → Compras para registrar**, confira as compras recebidas dos bancos conectados. **Registrar compra** abre o lançamento preenchido. O débito já confirmado pelo banco entra como despesa paga. Se o banco ainda indica pendência, confirme o pagamento quando o dinheiro sair. No crédito, confira o mês de vencimento sugerido a partir da fatura do banco.
+Em **Compras a identificar**, escolha quem comprou. Em **Movimentações**, use **Mostrar conciliações pendentes de qualquer período** para revisar possíveis duplicidades, classificar Pix e confirmar vencimentos ou parcelas. As dispensas e os vínculos anteriores continuam preservados.
 
-Use **Dispensar** para retirar da lista uma compra que você já lançou. Em **Compras dispensadas**, você pode devolver o item às pendências. Excluir um lançamento vinculado libera a compra para ser registrada novamente.
-
-A seção **Meus Cartões e Contas** da **Visão Geral** mostra o saldo da **Conta manual**, com opção de ajuste. Os saldos conectados aparecem nos cartões dos respectivos bancos.
-
-Em **Bancos**, você pode registrar um débito do extrato que ficou fora da fila e escolher quem fez uma compra de crédito. A atribuição sugere o responsável no formulário.
+Se uma conta ou cartão legado corresponde a um instrumento conectado, confirme o vínculo nas configurações. A seção [Pluggy e conciliação](controle-financeiro-v2.md#pluggy-e-conciliação) documenta os campos consultados e os casos que exigem revisão.
 
 Referência técnica do catálogo e da autenticação: [SDK oficial da Pluggy](https://github.com/pluggyai/pluggy-node).
