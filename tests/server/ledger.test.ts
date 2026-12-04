@@ -1,0 +1,187 @@
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdtemp, readdir, rmdir, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { createPool, migrate } from "../../server/db";
+import { createServer } from "../../server/app";
+import { tokenHash } from "../../server/security";
+import { LedgerRepository } from "../../server/ledger-repository";
+import { PostgresRepository } from "../../server/repository";
+import { createEmptyState } from "../../src/lib/validation";
+import { calculateLedger, type Instrument, type Movement } from "../../src/lib/ledger";
+
+const pool = createPool(process.env.TEST_DATABASE_URL!);
+const repo = new LedgerRepository(pool);
+const date = "2026-12-04";
+const bank: Instrument = { id: "bank-account", kind: "account", name: "Nubank", institution: "nubank",
+  included: true, balance: 240_000, balanceOn: date, balanceAt: "2026-12-04T16:00:00.000Z", sync: "ready" };
+const pending: Movement = { id: "bank-purchase", instrumentId: bank.id, description: "Mercado",
+  amount: 60_000, status: "pending", date, kind: "purchase", owner: "unknown", origin: "bank" };
+const users: string[] = [];
+async function user() {
+  const id = randomUUID(), email = `${id}@ledger.test`;
+  await pool.query("INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,'Teste','unused')", [id, email]);
+  await pool.query("INSERT INTO budgets(user_id,initial_month) VALUES($1,'2026-12')", [id]);
+  users.push(id);
+  return { id, email };
+}
+beforeAll(() => migrate(pool));
+afterAll(async () => {
+  await pool.query("DELETE FROM users WHERE id=ANY($1::uuid[])", [users]);
+  await pool.end();
+});
+
+it("sincroniza por chave estável, atualiza pendência e preserva a decisão e o último saldo", async () => {
+  const { id, email } = await user();
+  const other = await user();
+  await repo.import(email, { instruments: [bank], movements: [pending], bills: [] });
+  await repo.decide(id, date, pending.id, { owner: "mother" });
+  const posted: Movement = { ...pending, status: "posted", occurredAt: "2026-12-04T12:00:00.000Z" };
+  await repo.import(email, { instruments: [bank], movements: [posted], bills: [] });
+  await repo.import(email, { instruments: [{ ...bank, balance: null, sync: "unavailable" }], movements: [posted], bills: [] });
+  const state = await repo.read(id, date);
+  expect(state.movements).toHaveLength(1);
+  expect(state.movements[0]).toMatchObject({ status: "posted", owner: "mother" });
+  expect(state.instruments.find((row) => row.id === bank.id)).toMatchObject({ balance: 240_000, sync: "unavailable" });
+  expect(calculateLedger(state, date).available).toBe(240_000);
+  expect((await repo.read(other.id, date)).movements).toEqual([]);
+});
+
+it("permite vincular ocorrência prevista ao débito efetivado sem repetir a saída", async () => {
+  const { id, email } = await user();
+  const cardless = { ...pending, id: "manual", origin: "manual", status: "planned" } as const;
+  await repo.import(email, { instruments: [bank], movements: [], bills: [] });
+  await repo.add(id, [cardless]);
+  await repo.import(email, { instruments: [bank], movements: [{ ...pending, status: "posted" }], bills: [] });
+  const unlinked = await repo.read(id, date);
+  expect(unlinked.movements.find((row) => row.id === pending.id)?.candidates).toContain("manual");
+  await repo.decide(id, date, pending.id, { linkedTo: "manual" });
+  const data = calculateLedger(await repo.read(id, date), date);
+  expect(data.spent).toBe(60_000);
+  expect(data.months[0].closing).toBe(240_000);
+});
+
+it("sinaliza desaparecimento de pendência apenas numa janela completa e restaura a linha se reaparecer", async () => {
+  const { id, email } = await user();
+  await repo.import(email, { instruments: [bank], movements: [pending], bills: [] });
+  await repo.import(email, { instruments: [{ ...bank, sync: "partial" }], movements: [], bills: [] });
+  expect((await repo.read(id, date)).movements[0].review).toBeUndefined();
+  await repo.import(email, { instruments: [{ ...bank, completeFrom: date }], movements: [], bills: [] });
+  expect((await repo.read(id, date)).movements[0].review).toBe("missing");
+  await repo.decide(id, date, pending.id, { cancelled: true });
+  expect((await repo.read(id, date)).movements[0].status).toBe("cancelled");
+  await repo.import(email, { instruments: [bank], movements: [{ ...pending, status: "posted" }], bills: [] });
+  await repo.decide(id, date, pending.id, { cancelled: false });
+  expect((await repo.read(id, date)).movements[0]).toMatchObject({ status: "posted" });
+  expect((await repo.read(id, date)).movements[0].review).toBeUndefined();
+});
+
+it("classifica transferências próprias com referência Pix compartilhada, preservando os dois saldos", async () => {
+  const { id, email } = await user();
+  const second = { ...bank, id: "bank-account-2", institution: "bb" as const, balance: 110_000 };
+  const debit = { ...pending, date, status: "posted", kind: "unclassified",
+    direction: -1, transferRef: "authenticated-shared-reference" } as const;
+  const credit = { ...debit, id: "transfer-credit", instrumentId: second.id, direction: 1 } as const;
+  await repo.import(email, { instruments: [bank, second], movements: [debit, credit], bills: [] });
+  const read = await repo.read(id, date);
+  expect(read.movements.map((row) => row.kind)).toEqual(["transfer", "transfer"]);
+  expect(read.movements[0]).not.toHaveProperty("transferRef");
+  expect(calculateLedger(read, date)).toMatchObject({ available: 350_000, spent: 0 });
+});
+
+it("isola a API v2 por conta autenticada e registra compra parcelada sem integração", async () => {
+  const { id } = await user();
+  const other = await user();
+  const token = "c".repeat(43);
+  const origin = "https://controle.example.test";
+  await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", [tokenHash(token), id]);
+  const app = await createServer({
+    NODE_ENV: "test", LOG_LEVEL: "silent", APP_ORIGIN: origin, DATABASE_URL: process.env.TEST_DATABASE_URL!,
+    PORT: 3000, HOST: "127.0.0.1", TRUST_PROXY: "false",
+  }, pool, undefined, repo);
+  const headers = { cookie: `cr_session=${token}`, "x-controle-account": id, origin };
+  try {
+    expect((await app.inject({ url: "/api/ledger" })).statusCode).toBe(401);
+    expect((await app.inject({ url: "/api/ledger", headers: { ...headers, "x-controle-account": other.id } })).statusCode).toBe(401);
+    const cardId = randomUUID();
+    expect((await app.inject({ method: "POST", url: "/api/ledger/instruments", headers,
+      payload: { id: cardId, kind: "card", name: "Meu cartão de teste", closingDay: 4, dueDay: 10 } })).statusCode).toBe(204);
+    const payload = { id: randomUUID(), description: "Compra parcelada", kind: "purchase", paymentMethod: "credit",
+      instrumentId: `manual:${cardId}`, amount: 90_001, date, due: "2026-12-10", owner: "mother", count: 3 };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await app.inject({ method: "POST", url: "/api/ledger/movements", headers, payload });
+      expect(response.statusCode, response.body).toBe(204);
+    }
+    const response = await app.inject({ url: "/api/ledger", headers });
+    const first = response.json().movements.find((row: Movement) => row.installment?.index === 1);
+    expect(response.json().movements).toHaveLength(3);
+    expect((await app.inject({ method: "PUT", url: `/api/ledger/movements/${encodeURIComponent(first.id)}/decision`, headers,
+      payload: { owner: "me" } })).statusCode).toBe(204);
+    expect((await repo.read(id, date)).movements.map((row) => row.owner)).toEqual(["me", "me", "me"]);
+    expect((await app.inject({ method: "POST", url: "/api/ledger/people", headers,
+      payload: { name: "Pessoa nova", movementId: first.id } })).statusCode).toBe(201);
+    const updated = await repo.read(id, date);
+    expect(updated.movements.map((row) => row.owner)).toEqual(Array(3).fill(updated.people![0].id));
+    expect((await repo.read(other.id, date)).movements).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("preserva os dados das migrações 001–006 ao atualizar uma cópia no PostgreSQL", async () => {
+  const schema = `ledger_migration_${randomUUID().replaceAll("-", "")}`;
+  const files = (await readdir("server/migrations")).filter((file) => /^00[1-6]_/.test(file));
+  const migrations = await mkdtemp(join(tmpdir(), "controle-migrations-"));
+  const url = new URL(process.env.TEST_DATABASE_URL!);
+  url.searchParams.set("options", `-csearch_path=${schema}`);
+  const stage = createPool(url.href);
+  const old = new PostgresRepository(stage);
+  try {
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    await Promise.all(files.map((file) => copyFile(join("server/migrations", file), join(migrations, file))));
+    await migrate(stage, migrations);
+    const user = await old.createAccount("migration@ledger.test", "Teste", "unused", "2026-12");
+    const state = createEmptyState("2026-12");
+    state.settings.openingBalance = 100_000;
+    state.people = [{ id: "person_a", name: "Pessoa" }];
+    state.entries = [
+      { id: "salary", kind: "income", method: "account", owner: "me", amount: 50_000, date,
+        repeat: "monthly", endMonth: "2027-02", description: "Renda", category: "Renda" },
+      { id: "part-one", kind: "expense", method: "card", owner: "person_a", amount: 30_001,
+        date: "2026-12-10", repeat: "none", description: "Compra", category: "Compras",
+        installment: { index: 1, total: 2, group: "group" } },
+      { id: "part-two", kind: "expense", method: "card", owner: "person_a", amount: 30_000,
+        date: "2027-01-10", repeat: "none", description: "Compra", category: "Compras",
+        installment: { index: 2, total: 2, group: "group" } },
+    ];
+    state.settled = { "salary:2026-12": { date } };
+    state.payments = [{ id: "payment", month: "2026-12", amount: 10_000, date }];
+    state.reimbursements = [{ id: "returned", month: "2026-12", amount: 1_500, date, personId: "person_a" }];
+    const dismissed = "d".repeat(64);
+    state.bankReviewKeys = [dismissed];
+    await old.saveBudget(user.id, state, 0);
+    await stage.query("INSERT INTO bank_purchase_owners(user_id,purchase_key,owner) VALUES($1,$2,'me')", [user.id, dismissed]);
+    await stage.query(
+      `INSERT INTO bank_purchase_queue(user_id,purchase_key,institution,method,purchase_date,description,amount)
+       VALUES($1,$2,'nubank','account',$3,'Dispensada',1234)`, [user.id, dismissed, date],
+    );
+    const before = await old.readBudget(user.id);
+    await migrate(stage);
+    const updated = new LedgerRepository(stage);
+    expect(await old.readBudget(user.id)).toEqual(before);
+    const ledger = await updated.read(user.id, date);
+    expect(ledger.movements.filter((row) => row.installment).map((row) => row.amount)).toEqual([30_001, 30_000]);
+    expect(ledger.movements.filter((row) => row.kind === "income")).toHaveLength(3);
+    expect(ledger.movements.some((row) => row.description === "Dispensada")).toBe(false);
+    expect(calculateLedger(ledger, date)).toMatchObject({ available: 141_500, receivable: 58_501, bills: [
+      { total: 30_001, paid: 10_000, outstanding: 20_001 }, { total: 30_000, paid: 0, outstanding: 30_000 },
+    ] });
+    expect((await stage.query("SELECT purchase_key FROM bank_purchase_owners")).rows).toEqual([{ purchase_key: dismissed }]);
+  } finally {
+    await stage.end();
+    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    for (const file of await readdir(migrations)) await unlink(join(migrations, file));
+    await rmdir(migrations);
+  }
+});

@@ -4,18 +4,21 @@ import { createPool, migrate } from "./db";
 import { createServer } from "./app";
 import { createBankFeed, readBankConfig } from "./bank-feed";
 import { recordBankPurchases } from "./bank-purchase-queue";
+import { LedgerRepository } from "./ledger-repository";
 const config = readConfig(),
   pool = createPool(config.DATABASE_URL);
 let app: Awaited<ReturnType<typeof createServer>> | undefined;
 try {
   await migrate(pool);
+  const ledger = process.env.FINANCE_LEGACY_MODE === "true" ? undefined : new LedgerRepository(pool);
   let bankFeed: ReturnType<typeof createBankFeed> | undefined;
   try {
     const bankConfig = readBankConfig(process.env);
     if (bankConfig) {
       if (!config.APP_ORIGIN.startsWith("https://")) throw new Error();
-      bankFeed = createBankFeed(bankConfig, (purchases) =>
-        recordBankPurchases(pool, bankConfig.ownerEmail, purchases),
+      bankFeed = createBankFeed(bankConfig,
+        ledger ? undefined : (purchases) => recordBankPurchases(pool, bankConfig.ownerEmail, purchases),
+        ledger && ((data, unavailable) => ledger.import(bankConfig.ownerEmail, data, unavailable)),
       );
     }
   } catch {
@@ -23,7 +26,7 @@ try {
       "Contas bancárias desativadas. Confira a configuração do MeuPluggy.",
     );
   }
-  app = await createServer(config, pool, bankFeed);
+  app = await createServer(config, pool, bankFeed, ledger);
   const stop = async () => {
     await app?.close();
     await pool.end();

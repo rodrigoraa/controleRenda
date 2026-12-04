@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { addDays } from "../src/lib/finance";
+import { addDays, addMonths, monthOf } from "../src/lib/finance";
+import { financialDate, firstDue, type Instrument, type Ledger, type Movement } from "../src/lib/ledger";
+import { bankNames } from "../src/lib/bank-feed";
 import type {
   BankAccount,
   BankOverview,
@@ -81,8 +83,13 @@ const accountSchema = z.object({
   itemId: uuid,
   type: z.enum(["BANK", "CREDIT"]),
   subtype: z.string().nullish(),
+  name: z.string().nullish(),
   balance: z.number().nullish(),
   currencyCode: z.string(),
+  creditData: z.object({
+    balanceDueDate: z.string().nullish(),
+    balanceCloseDate: z.string().nullish(),
+  }).nullish(),
 });
 const transactionSchema = z.object({
   id: z.string().min(1),
@@ -95,11 +102,16 @@ const transactionSchema = z.object({
   status: z.enum(["POSTED", "PENDING"]).nullish(),
   currencyCode: z.string(),
   operationType: z.string().nullish(),
+  category: z.string().nullish(),
+  paymentData: z.object({ referenceNumber: z.string().nullish() }).nullish(),
   creditCardMetadata: z
     .object({
       billId: z.string().min(1).nullish(),
       feeType: z.string().nullish(),
       otherCreditsType: z.string().nullish(),
+      installmentNumber: z.number().int().min(1).max(120).nullish(),
+      totalInstallments: z.number().int().min(1).max(120).nullish(),
+      purchaseDate: z.string().nullish(),
     })
     .nullish(),
 });
@@ -108,12 +120,56 @@ const billSchema = z.object({
   dueDate: z.string(),
   totalAmount: z.number(),
   totalAmountCurrencyCode: z.string(),
+  payments: z.array(z.unknown()).nullish(),
+});
+const paymentSchema = z.object({
+  id: z.string().min(1), paymentDate: z.string(), amount: z.number(), currencyCode: z.literal("BRL"),
 });
 
 function billKey(accountId: string, billId: string) {
   return createHash("sha256")
     .update(`bill:${accountId}:${billId}`)
     .digest("hex");
+}
+
+function instrumentKey(accountId: string) {
+  return createHash("sha256").update(`account:${accountId}`).digest("hex");
+}
+
+function validDate(value: string | null | undefined) {
+  const date = value?.slice(0, 10);
+  return date && z.iso.date().safeParse(date).success ? date : undefined;
+}
+
+function ledgerMovement(value: z.infer<typeof transactionSchema>, instrumentId: string, id: string, date: string, amount: number, purchase: boolean, card: boolean, billId?: string): Movement {
+  const direction = value.type === "CREDIT" ? 1 : -1;
+  const type = value.operationType;
+  const pixReference = value.paymentData?.referenceNumber;
+  const metadata = value.creditCardMetadata;
+  const count = metadata?.totalInstallments;
+  const index = metadata?.installmentNumber;
+  const installment = count && index && count > 1 && index <= count ? { count, index } : undefined;
+  const payment = card && ["PAGAMENTO", "PAGAMENTO_FATURA"].includes(type ?? "");
+  const refund = card && type === "ESTORNO" && direction === 1;
+  const kind = purchase ? "purchase" : payment ? "bill-payment" : refund ? "refund"
+    : card && direction === -1 ? "expense"
+    : ["FOLHA_PAGAMENTO", "PORTABILIDADE_SALARIO"].includes(type ?? "") && direction === 1 ? "income"
+    : "unclassified";
+  return { id, instrumentId, origin: "bank", date: validDate(metadata?.purchaseDate) ?? date,
+    amount: Math.abs(amount), description: value.description.trim().slice(0, 160) || "Movimentação",
+    direction, kind, status: value.status === "POSTED" ? "posted" : "pending",
+    bankStatusUnknown: !value.status,
+    owner: kind === "expense" ? "me" : "unknown",
+    ...(billId && { billId }),
+    ...(installment && { installment }),
+    ...((kind === "unclassified" || payment) && { review: "classification" }),
+    ...(value.category && { category: value.category.slice(0, 50) }),
+    ...(type === "PIX" && { paymentMethod: "pix" }),
+    ...(type === "PIX" && pixReference && /^E[A-Za-z0-9]{31}$/.test(pixReference) && {
+      transferRef: createHash("sha256").update(pixReference).digest("hex"),
+    }),
+    ...(value.date.includes("T") && isoTimestamp(value.date) && { occurredAt: isoTimestamp(value.date)! }),
+  };
 }
 const pageSchema = z.object({
   results: z.array(z.unknown()),
@@ -166,6 +222,7 @@ async function readTransactions(
     transfer: boolean;
   }>();
   const cursors = new Set<string>();
+  const movements = new Map<string, Movement>();
   let after: string | undefined;
   let limited = false;
   for (let page = 0; page < 3; page++) {
@@ -207,6 +264,14 @@ async function readTransactions(
       const key = isPurchase || (kind === "BANK" && canRegister)
         ? createHash("sha256").update(`${accountId}:${value.id}`).digest("hex")
         : undefined;
+      if (amount !== 0 && Math.abs(amount) <= 100_000_000_000) {
+        const id = key ?? createHash("sha256").update(`${accountId}:${value.id}`).digest("hex");
+        const idBill = value.creditCardMetadata?.billId;
+        movements.set(id, ledgerMovement(value, instrumentKey(accountId), id, date, amount, isPurchase,
+          kind === "CREDIT", idBill ? billKey(accountId, idBill) : undefined));
+      } else if (amount !== 0) {
+        limited = true;
+      }
       const transaction = {
         date,
         description: value.description.trim().slice(0, 160) || "Movimentação",
@@ -247,6 +312,7 @@ async function readTransactions(
   }
   const rows = [...transactions.values()].map(({ transaction }) => transaction);
   return {
+    movements: [...movements.values()],
     purchases: rows.flatMap(({ purchaseKey, billKey, date, description, amount, status }) =>
       purchaseKey && amount <= 100_000_000_000
         ? [{
@@ -291,6 +357,14 @@ async function readBills(
               ...(parsed.data.id && {
                 billKey: billKey(accountId, parsed.data.id),
               }),
+              payments: parsed.data.payments?.flatMap((entry) => {
+                const payment = paymentSchema.safeParse(entry);
+                if (!payment.success) return [];
+                const date = validDate(payment.data.paymentDate);
+                const amount = amountInCents(payment.data.amount);
+                return date && amount && amount > 0 && amount <= 100_000_000_000
+                  ? [{ id: billKey(accountId, `payment:${payment.data.id}`), date, amount }] : [];
+              }),
             },
           ]
         : [];
@@ -298,7 +372,7 @@ async function readBills(
     .sort((a, b) => b.due.localeCompare(a.due));
 }
 
-type BankRead = BankResult & { purchases?: PendingBankPurchase[] };
+type BankRead = BankResult & { purchases?: PendingBankPurchase[]; ledger?: Ledger };
 
 async function readBank(
   target: Target,
@@ -349,7 +423,7 @@ async function readBank(
         : [];
     });
     if (!accounts.length) return { ...base, status: "empty" };
-    const from = addDays(now.toISOString().slice(0, 10), -31);
+    const from = addDays(financialDate(now), -31);
     const data = await Promise.all(
       accounts.slice(0, 6).map(async (account) => {
         const [tx, bills] = await Promise.allSettled([
@@ -362,6 +436,40 @@ async function readBank(
         const dueDates = new Map(allBills.flatMap(({ billKey, due }) =>
           billKey ? [[billKey, due] as const] : [],
         ));
+        const id = instrumentKey(account.id);
+        const isCard = account.type === "CREDIT";
+        const updatedAt = isoTimestamp(item.lastUpdatedAt);
+        const nextDue = validDate(account.creditData?.balanceDueDate);
+        const close = validDate(account.creditData?.balanceCloseDate);
+        const parsedBalance = !isCard && updatedAt ? amountInCents(account.balance) : null;
+        const balance = parsedBalance !== null && Math.abs(parsedBalance) <= 100_000_000_000 ? parsedBalance : null;
+        const instrument: Instrument = {
+          id, kind: isCard ? "card" : "account", institution: target.institution,
+          name: account.name?.trim().slice(0, 120) || `${bankNames[target.institution]} · ${isCard ? "Crédito" : account.subtype === "SAVINGS_ACCOUNT" ? "Poupança" : "Conta"}`,
+          included: account.subtype !== "SAVINGS_ACCOUNT",
+          balance,
+          ...(balance !== null && updatedAt && { balanceAt: updatedAt, balanceOn: financialDate(new Date(updatedAt)) }),
+          ...(nextDue && { nextDue, dueDay: Number(nextDue.slice(-2)) }),
+          ...(close && { closingDay: Number(close.slice(-2)) }),
+          sync: tx.status === "fulfilled" && !tx.value.limited && bills.status === "fulfilled" &&
+            item.status === "UPDATED" && (isCard || balance !== null) ? "ready" : "partial",
+          ...(tx.status === "fulfilled" && !tx.value.limited && item.status === "UPDATED" && { completeFrom: from }),
+        };
+        const ledgerBills = allBills.flatMap(({ billKey: idBill, due, amount }, index) => {
+          // Pluggy reports the payments of a bill in the following billing cycle.
+          const next = allBills[index - 1];
+          const adjacent = next && monthOf(next.due) === addMonths(monthOf(due), 1);
+          const payments = adjacent && next.payments ? [...new Map(next.payments.map((payment) => [payment.id, payment])).values()] : undefined;
+          return idBill && Math.abs(amount) <= 100_000_000_000 ? [{ id: idBill, cardId: id, due, total: amount, payments }] : [];
+        });
+        const movements = tx.status === "fulfilled" ? tx.value.movements.map((row): Movement => {
+          const source = { ...row, sourceUpdatedAt: updatedAt ?? undefined };
+          if (!isCard) return source;
+          const confirmedDue = row.billId && dueDates.get(row.billId);
+          const due = confirmedDue || firstDue(instrument, row.occurredAt?.slice(0, 10) ?? row.date);
+          return { ...source, due, estimatedDue: !confirmedDue,
+            review: row.review ?? (!confirmedDue ? "due" : row.kind === "refund" ? "refund" : row.installment ? "installment" : undefined) };
+        }) : [];
         const summary: BankAccount = {
           kind:
             account.type === "CREDIT"
@@ -373,7 +481,7 @@ async function readBank(
             account.type === "BANK" ? amountInCents(account.balance) : null,
           transactions: tx.status === "fulfilled" ? tx.value.rows : [],
           cashFlow: tx.status === "fulfilled" ? tx.value.cashFlow : undefined,
-          bills: allBills.slice(0, 3),
+          bills: allBills.slice(0, 3).map(({ payments: _payments, ...bill }) => bill),
           limited:
             tx.status === "rejected" ||
             tx.value.limited ||
@@ -385,7 +493,9 @@ async function readBank(
               return { ...purchase, ...(invoiceDate && { invoiceDate }) };
             })
           : [];
-        return { summary, purchases };
+        const supported = !isCard || !account.subtype || account.subtype === "CREDIT_CARD";
+        return { summary, purchases, ledger: supported ? { instruments: [instrument], movements, bills: ledgerBills }
+          : { instruments: [], movements: [], bills: [] } };
       }),
     );
     const partial =
@@ -400,6 +510,11 @@ async function readBank(
       purchases: data.flatMap(({ purchases }) =>
         purchases.map((purchase) => ({ ...purchase, institution: target.institution })),
       ),
+      ledger: {
+        instruments: data.flatMap(({ ledger }) => ledger.instruments),
+        movements: data.flatMap(({ ledger }) => ledger.movements),
+        bills: data.flatMap(({ ledger }) => ledger.bills),
+      },
       status: partial ? "partial" : "ready",
     };
   } catch {
@@ -410,6 +525,7 @@ async function readBank(
 export function createBankFeed(
   config: BankConfig,
   recordPurchases?: (purchases: PendingBankPurchase[]) => Promise<void>,
+  recordLedger?: (ledger: Ledger, unavailable: Institution[]) => Promise<void>,
 ) {
   let snapshot: Extract<BankOverview, { enabled: true }> = {
     enabled: true,
@@ -452,11 +568,16 @@ export function createBankFeed(
       }
       if (lifetime.signal.aborted) return;
       const purchases = banks.flatMap((bank) => bank.purchases ?? []);
-      const visibleBanks = banks.map(({ purchases: _purchases, ...bank }) => bank);
+      const visibleBanks = banks.map(({ purchases: _purchases, ledger: _ledger, ...bank }) => bank);
       try {
         if (purchases.length) await recordPurchases?.(purchases);
+        await recordLedger?.({
+          instruments: banks.flatMap(({ ledger }) => ledger?.instruments ?? []),
+          movements: banks.flatMap(({ ledger }) => ledger?.movements ?? []),
+          bills: banks.flatMap(({ ledger }) => ledger?.bills ?? []),
+        }, banks.filter(({ ledger }) => !ledger).map(({ institution }) => institution));
       } catch {
-        console.error("Não foi possível guardar as compras dos bancos para registro manual.");
+        console.error("Não foi possível persistir a sincronização bancária.");
         for (const bank of visibleBanks) {
           if (bank.status === "ready") bank.status = "partial";
         }

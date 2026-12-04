@@ -24,6 +24,8 @@ import {
 } from "./bank-purchase-owners";
 import type { BankPurchaseOwner } from "../src/lib/bank-feed";
 import { listBankPurchases } from "./bank-purchase-queue";
+import type { LedgerRepository } from "./ledger-repository";
+import { ledgerRoutes } from "./ledger-routes";
 const loginSchema = z
   .object({
     email: z.string().trim().toLowerCase().email().max(254),
@@ -61,6 +63,7 @@ export async function createServer(
   config: Config,
   pool: pg.Pool,
   bankFeed?: ReturnType<typeof createBankFeed>,
+  ledger?: LedgerRepository,
 ) {
   const app = Fastify({
     logger:
@@ -181,6 +184,13 @@ export async function createServer(
       );
     return user;
   }
+  if (ledger) ledgerRoutes(app, ledger, requireAccount, (email) => {
+    const view = bankFeed?.forUser(email);
+    return view?.enabled ? {
+      enabled: true, checkedAt: view.checkedAt,
+      sources: view.banks.map(({ institution, status, providerUpdatedAt }) => ({ institution, status, providerUpdatedAt })),
+    } : { enabled: false, checkedAt: null, sources: [] };
+  });
   if (bankFeed) {
     app.addHook("onReady", async () => {
       bankFeed.start();
@@ -298,7 +308,7 @@ export async function createServer(
     const user = await requireAccount(request),
       budget = await repository.readBudget(user.id);
     reply.header("ETag", `"${budget.revision}"`);
-    return budget;
+    return ledger ? { ...budget, financeV2: true } : budget;
   });
   app.put("/api/budget", async (request, reply) => {
     const user = await requireAccount(request),

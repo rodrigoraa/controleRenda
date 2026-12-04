@@ -121,7 +121,8 @@ it("lê as faturas e movimentações do cartão, sem expor IDs ou dados extras d
       }
     });
   const record = vi.fn(async () => {});
-  const feed = createBankFeed(config, record);
+  const recordLedger = vi.fn(async () => {});
+  const feed = createBankFeed(config, record, recordLedger);
   await Promise.all([feed.refresh(), feed.refresh()]);
   expect(mocked).toHaveBeenCalledTimes(5);
   expect(feed.forUser("outra@example.test")).toEqual({ enabled: false });
@@ -165,6 +166,16 @@ it("lê as faturas e movimentações do cartão, sem expor IDs ou dados extras d
   expect(record).toHaveBeenCalledWith([
     expect.objectContaining({ description: "Compra", invoiceDate: "2026-12-10" }),
   ]);
+  expect(recordLedger).toHaveBeenCalledOnce();
+  expect(recordLedger).toHaveBeenCalledWith(expect.objectContaining({
+    instruments: [expect.objectContaining({ id: expect.stringMatching(/^[a-f0-9]{64}$/), kind: "card", balance: null })],
+    movements: [
+      expect.objectContaining({ id: card.transactions[0].purchaseKey, kind: "purchase", amount: 3550, billId: card.bills[0].billKey }),
+      expect.objectContaining({ kind: "expense", amount: 1000 }),
+      expect.objectContaining({ kind: "expense", amount: 1600 }),
+    ],
+    bills: [expect.objectContaining({ id: card.bills[0].billKey, due: "2026-12-10", total: 10025 })],
+  }), []);
   expect(JSON.stringify(own)).not.toMatch(
     /dado-privado|paymentData|chave-transitoria|0945e07c|private-statement-id/,
   );

@@ -16,10 +16,10 @@ const keyParts = (key: string) => ({
 });
 export class PostgresRepository {
   constructor(readonly pool: pg.Pool) {}
-  async readBudget(userId: string): Promise<BudgetSnapshot> {
-    const client = await this.pool.connect();
+  async readBudget(userId: string, transactionClient?: pg.PoolClient): Promise<BudgetSnapshot> {
+    const client = transactionClient ?? await this.pool.connect();
     try {
-      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      if (!transactionClient) await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const result = await client.query(
         "SELECT * FROM budgets WHERE user_id=$1",
         [userId],
@@ -128,13 +128,13 @@ export class PostgresRepository {
         })),
       };
       const validated = parseBackup(JSON.stringify(state));
-      await client.query("COMMIT");
+      if (!transactionClient) await client.query("COMMIT");
       return { state: validated, revision: budget.revision };
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (!transactionClient) await client.query("ROLLBACK");
       throw error;
     } finally {
-      client.release();
+      if (!transactionClient) client.release();
     }
   }
   async saveBudget(
