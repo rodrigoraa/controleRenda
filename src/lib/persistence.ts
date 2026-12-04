@@ -3,6 +3,7 @@ export type LoadedBudget = {
   state: State;
   snapshot: string | null;
   error: string | null;
+  financeV2?: boolean;
 };
 export interface BudgetPersistence {
   initial: LoadedBudget;

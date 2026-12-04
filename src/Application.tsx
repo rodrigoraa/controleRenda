@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Alert,
   Button,
@@ -31,6 +31,7 @@ import { monthOf, localDate } from "./lib/finance";
 import { ValidatedForm } from "./ui/ValidatedForm";
 import { ThemeToggle } from "./ui/theme";
 import "./ui/auth.css";
+const LedgerApp = lazy(() => import("./components/LedgerApp").then((module) => ({ default: module.LedgerApp })));
 type Phase =
   | { kind: "loading" }
   | { kind: "login"; message?: string }
@@ -45,9 +46,8 @@ export default function Application() {
   const [phase, setPhase] = useState<Phase>({ kind: "loading" }),
     [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (phase.kind !== "ready")
-      document.title =
-        phase.kind === "login" ? "Entrar · Controle Renda" : "Controle Renda";
+    document.title =
+      phase.kind === "login" ? "Entrar · Controle Renda" : "Controle Renda";
   }, [phase.kind]);
   const phaseRef = useRef(phase);
   const generation = useRef(0);
@@ -165,6 +165,13 @@ export default function Application() {
     await apiRequest("/auth/logout", "POST", undefined, displayed.user.id);
     if (generation.current === logoutGeneration) setPhase({ kind: "login" });
   }
+  if (phase.kind === "ready" && phase.persistence.initial.financeV2)
+    return (
+      <Suspense fallback={<main className="cr-auth cr-connection"><Loader aria-label="Abrindo controle financeiro" /></main>}>
+        <LedgerApp key={phase.user.id} user={phase.user} onLogout={logout}
+          legacyBudget={phase.legacy} persistence={phase.persistence} />
+      </Suspense>
+    );
   if (phase.kind === "ready")
     return (
       <App

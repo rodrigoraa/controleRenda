@@ -8,7 +8,7 @@ const user = { id: "u1", email: "rodrigo@example.test", name: "Rodrigo" };
 it("mostra login antes de carregar dados financeiros e abre o orçamento após autenticar", async () => {
   const requests: string[] = [];
   let loggedIn = false;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     requests.push(path);
     if (path.endsWith("/auth/me"))

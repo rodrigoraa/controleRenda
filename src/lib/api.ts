@@ -60,13 +60,14 @@ export async function apiRequest<T>(
   }
   return data as T;
 }
-function decodeBudget(value: { state: State; revision: number }): LoadedBudget {
+function decodeBudget(value: { state: State; revision: number; financeV2?: boolean }): LoadedBudget {
   if (!value || !Number.isInteger(value.revision) || value.revision < 0)
     throw new Error("O servidor retornou dados inválidos.");
   return {
     state: parseBackup(JSON.stringify(value.state)),
     snapshot: String(value.revision),
     error: null,
+    ...(value.financeV2 === true && { financeV2: true }),
   };
 }
 export async function fetchBudget(accountId: string): Promise<LoadedBudget> {
