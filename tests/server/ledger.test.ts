@@ -104,6 +104,23 @@ it("classifica transferências próprias com referência Pix compartilhada, pres
   expect(calculateLedger(read, date)).toMatchObject({ available: 350_000, spent: 0 });
 });
 
+it("preserva a revisão do valor em aberto ao sincronizar e pede nova revisão se o total mudar", async () => {
+  const { id, email } = await user();
+  const other = await user();
+  const card: Instrument = { id: "gold", kind: "card", name: "Gold", included: true, institution: "nubank" };
+  const invoice = { id: "invoice", cardId: card.id, due: "2026-11-10", total: 245_771 };
+  const batch = { instruments: [card], movements: [], bills: [invoice] };
+  await repo.import(email, batch);
+  expect(calculateLedger(await repo.read(id, date), date).billsAwaitingReview).toHaveLength(1);
+  await expect(repo.reviewBillRemaining(other.id, invoice.id, 0, invoice.total, date)).rejects.toThrow("indisponível");
+  await repo.reviewBillRemaining(id, invoice.id, 0, invoice.total, date);
+  await repo.import(email, batch);
+  expect(calculateLedger(await repo.read(id, date), date).bills[0]).toMatchObject({ outstanding: 0, reviewed: true });
+  await repo.import(email, { ...batch, bills: [{ ...invoice, total: invoice.total + 100 }] });
+  expect(calculateLedger(await repo.read(id, date), date).billsAwaitingReview).toHaveLength(1);
+  await expect(repo.reviewBillRemaining(id, invoice.id, 0, invoice.total, date)).rejects.toThrow("mudou");
+});
+
 it("isola a API v2 por conta autenticada e registra compra parcelada sem integração", async () => {
   const { id } = await user();
   const other = await user();

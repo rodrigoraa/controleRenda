@@ -130,6 +130,11 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           <Alert color="yellow">Há contas com dados bancários desatualizados ou incompletos. Confira a data no saldo de cada conta.</Alert>}
         {(page === "home" || page === "future") && ledger.movements.some((row) => row.review === "match" && row.status !== "cancelled") &&
           <Alert color="yellow">Há possíveis duplicidades. Os valores podem mudar após a revisão em Movimentações.</Alert>}
+        {(page === "home" || page === "future") && overview.billsAwaitingReview.length > 0 &&
+          <Alert color="yellow">
+            Há faturas importadas com saldo restante a confirmar. A projeção fica incompleta até a revisão.{" "}
+            <button className="ledger-link" type="button" onClick={() => go("cards")}>Conferir faturas</button>
+          </Alert>}
         {page === "home" && <>
           <section className="ledger-metrics" aria-label="Resumo financeiro">
             <Metric label="Saldo disponível hoje" amount={overview.available} primary>
@@ -139,12 +144,16 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
               <p>A identificar {money(overview.unassigned)}</p>
               <ul className="ledger-simple-list">{overview.spending.filter((row) => row.owner === "me").map((row) => <li key={row.id}>{row.description}<strong>{money(row.amount)}</strong></li>)}</ul>
             </Metric>
-            <Metric label="A pagar neste mês" amount={overview.months[0].outflows}>
+            <Metric label="A pagar neste mês" amount={overview.months[0].incomplete ? null : overview.months[0].outflows}>
+              {overview.months[0].incomplete && <p>Compromissos fora da revisão · {money(overview.months[0].outflows)}</p>}
               <ProjectionItems month={overview.months[0]} outgoing />
             </Metric>
             <Metric label="A receber de outras pessoas" amount={overview.receivable}>
-              <ul className="ledger-simple-list">{overview.receivables.map((row) => <li key={row.person}>
-                {peopleOptions(ledger).find((person) => person.value === row.person)?.label}<strong>{money(row.outstanding)}</strong></li>)}</ul>
+              {overview.receivables.map((row) => <details key={row.person}>
+                <summary>{peopleOptions(ledger).find((person) => person.value === row.person)?.label} · {money(row.outstanding)}</summary>
+                <p>Compras após estornos {money(row.owed)} · Repasses recebidos {money(row.received)}</p>
+                <MovementList rows={row.items} ledger={ledger} decide={decide} disabled={saving} readOnly />
+              </details>)}
             </Metric>
             <Metric label="Saldo previsto no fim do mês" amount={overview.months[0].closing}>
               <ProjectionItems month={overview.months[0]} />
@@ -230,7 +239,9 @@ function ProjectionItems({ month, outgoing }: { month: Overview["months"][number
   const items = month.items.filter((item) => !outgoing || item.amount < 0);
   const certainty = { confirmed: "Confirmado", planned: "Previsto", estimated: "Estimado" };
   return items.length ? <ul className="ledger-simple-list">{items.map((item) => <li key={item.id}>
-    <span>{item.description}<small>{shortDate(item.date)} · {certainty[item.certainty]}</small></span><strong>{money(item.amount)}</strong>
+    <span>{item.description}<small>{item.due && item.due !== item.date
+      ? `Venceu em ${dateLabel(item.due)} · Previsto para ${shortDate(item.date)}`
+      : shortDate(item.date)} · {certainty[item.certainty]}</small></span><strong>{money(item.amount)}</strong>
   </li>)}</ul> : <p>Nenhum compromisso no período.</p>;
 }
 
@@ -488,14 +499,14 @@ function Cards({ ledger, overview, decide, disabled, today, write }: {
   return <div className="ledger-columns">
     {cards.map((card) => {
       const bills = overview.bills.filter((bill) => bill.cardId === card.id && (bill.due >= today.slice(0, 7) + "-01" || bill.outstanding > 0));
-      const current = bills.find((bill) => bill.due >= today) ?? bills.find((bill) => bill.outstanding > 0);
+      const current = bills.find((bill) => bill.due >= today) ?? bills.find((bill) => bill.outstanding > 0 && !bill.requiresReview);
       return <section className="ledger-panel" key={card.id}>
         <h2>{card.name}</h2>
         <p>{card.sync === "ready" ? "Sincronizado" : card.institution ? "Sincronização incompleta ou indisponível" : "Controle manual"}
           {card.closingDay ? ` · Fecha dia ${card.closingDay}` : ""}{card.dueDay ? ` · Vence dia ${card.dueDay}` : ""}</p>
-        {current ? <p className="ledger-current-bill">Fatura atual <strong>{money(current.outstanding)}</strong><span>Vencimento {dateLabel(current.due)}</span></p> : <p>Sem faturas conhecidas no período.</p>}
+        {current ? <p className="ledger-current-bill">Fatura atual <strong>{current.requiresReview ? "Em revisão" : money(current.outstanding)}</strong><span>Vencimento {dateLabel(current.due)}</span></p> : <p>Sem fatura atual confirmada.</p>}
         {bills.map((bill) => <details className="ledger-bill" key={bill.id}>
-          <summary>{dateLabel(bill.due)}{bill.estimated ? " · Estimada" : ""}<strong>{money(bill.outstanding)} restante</strong></summary>
+          <summary>{dateLabel(bill.due)}{bill.estimated ? " · Estimada" : ""}<strong>{bill.requiresReview ? "Restante em revisão" : `${money(bill.outstanding)} restante`}</strong></summary>
           <dl className="ledger-results">
             <div><dt>Minhas compras</dt><dd>{money(bill.personal)}</dd></div>
             <div><dt>Compras de terceiros</dt><dd>{money(bill.thirdParty)}</dd></div>
@@ -503,6 +514,7 @@ function Cards({ ledger, overview, decide, disabled, today, write }: {
             <div><dt>Pago</dt><dd>{money(bill.paid)}</dd></div>
             {bill.difference !== null && <div><dt>Diferença do banco</dt><dd>{money(bill.difference)}</dd></div>}
           </dl>
+          {bill.reported !== undefined && <BillRemainingReview bill={bill} write={write} />}
           {bill.reviewPayment && <Alert color="yellow">
             Há pagamentos com o mesmo valor e data que os comprovantes do banco. A obrigação considera cada valor coincidente uma vez até a revisão.
             <ul>{bill.paymentCandidates.map((payment) => <li key={payment.id}>
@@ -516,6 +528,32 @@ function Cards({ ledger, overview, decide, disabled, today, write }: {
     })}
     {!cards.length && <p>Cadastre um cartão em Configurações.</p>}
   </div>;
+}
+
+function BillRemainingReview({ bill, write }: { bill: Overview["bills"][number]; write: Write }) {
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = parseMoney(String(new FormData(event.currentTarget).get("remaining") ?? ""));
+    if (amount === null) { setError("Informe o valor em aberto mostrado pelo banco."); return; }
+    setSaving(true);
+    setError("");
+    try {
+      await write(`/ledger/bills/${encodeURIComponent(bill.id)}/remaining`, "PUT", { remaining: amount, expectedTotal: bill.reported });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Não foi possível confirmar o valor.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <form className="ledger-form" onSubmit={(event) => void submit(event)}>
+    {bill.requiresReview && <p>Total original informado pelo banco {money(bill.reported!)}. Confira quanto ainda está em aberto.</p>}
+    <TextInput name="remaining" label="Valor em aberto no banco (R$)" inputMode="decimal"
+      description="Informe 0 se já estiver quitada." required />
+    {error && <Alert color="red" role="alert">{error}</Alert>}
+    <Button type="submit" variant="light" size="compact-sm" loading={saving}>Confirmar valor em aberto</Button>
+  </form>;
 }
 
 function SettingsView({ ledger, overview, user, onLogout, write, openInstrument, legacyBudget, persistence, refresh }: {

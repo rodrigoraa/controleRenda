@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { assignPurchaseOwner, balanceFor, calculateLedger, splitCents, type Ledger, type Movement } from "../src/lib/ledger";
+import { legacyLedger } from "../src/lib/ledger-legacy";
+import { createEmptyState } from "../src/lib/validation";
 
 const today = "2026-12-04";
 const cash = { id: "cash", name: "Conta", kind: "account", included: true, balance: 300_000, balanceOn: "2026-12-01" } as const;
@@ -88,6 +90,35 @@ describe("controle unificado", () => {
       purchase({ id: "late", kind: "income", date: "2026-12-03", amount: 5_000, status: "planned" }),
     );
     expect(data.months[0]).toMatchObject({ opening: 300_000, outflows: 310_000, inflows: 50_000, closing: 40_000, lowest: -10_000 });
+  });
+
+  it("mantém fatura histórica do banco em revisão até confirmar o restante e preserva o vencimento", () => {
+    const ledger: Ledger = { ...base, bills: [
+      { id: "old", cardId: "card", due: "2026-10-10", total: 245_771 },
+      { id: "current", cardId: "card", due: "2026-12-10", total: 42_503 },
+    ] };
+    const data = calculateLedger(ledger, today);
+    expect(data.billsAwaitingReview.map(({ id, due }) => ({ id, due }))).toEqual([{ id: "old", due: "2026-10-10" }]);
+    expect(data.months[0]).toMatchObject({ outflows: 42_503, closing: null });
+    ledger.bills[0].remainingReview = { amount: 0, on: today, reportedTotal: 245_771 };
+    expect(calculateLedger(ledger, today).months[0].closing).toBe(257_497);
+    ledger.bills[0].remainingReview.amount = 12_345;
+    expect(calculateLedger(ledger, today).months[0]).toMatchObject({
+      closing: 245_152, items: expect.arrayContaining([expect.objectContaining({ id: "old", date: today, due: "2026-10-10", amount: -12_345 })]),
+    });
+  });
+
+  it("mantém recebíveis de parcelas existentes e exclui ocorrências futuras de uma recorrência legada", () => {
+    const state = createEmptyState("2026-11");
+    state.entries = [
+      { id: "recurring", description: "Assinatura", amount: 5_000, date: "2026-12-20", kind: "expense",
+        method: "card", owner: "mother", category: "Assinatura", repeat: "monthly" },
+      { id: "already-bought", description: "Compra parcelada", amount: 20_000, date: "2027-01-10", kind: "expense",
+        method: "card", owner: "mother", category: "Compras", repeat: "none", installment: { index: 2, total: 2, group: "p" } },
+    ];
+    const data = calculateLedger(legacyLedger(state, today), today);
+    expect(data.receivable).toBe(20_000);
+    expect(data.months[1].outflows).toBe(25_000);
   });
 
   it("expande recorrências e inclui repasse futuro somente no cenário opcional", () => {

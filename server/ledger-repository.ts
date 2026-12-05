@@ -86,7 +86,8 @@ export class LedgerRepository {
       `SELECT * FROM ledger_movements WHERE ${scope} ORDER BY occurred_on DESC,id`, [userId],
     );
     const bills = await client.query(
-      `SELECT id,card_id AS "cardId",due,total,provider_payments AS payments FROM ledger_bills WHERE ${scope} ORDER BY due,id`, [userId],
+      `SELECT id,card_id AS "cardId",due,total,provider_payments AS payments,reviewed_remaining,
+              remaining_reviewed_on,reviewed_total FROM ledger_bills WHERE ${scope} ORDER BY due,id`, [userId],
     );
     const decisions = await client.query<{ movement_id: string; decision: LedgerDecision }>(
       `SELECT movement_id,decision FROM ledger_decisions WHERE ${scope}`, [userId],
@@ -211,7 +212,12 @@ export class LedgerRepository {
         ...(cancelled && { status: "cancelled" }) };
     });
     const owners = new Map(movements.map((row) => [row.id, row.owner]));
-    return { instruments: mapped, bills: bills.rows.map((bill) => ({ ...bill, total: Number(bill.total) })),
+    return { instruments: mapped, bills: bills.rows.map((bill): LedgerBill => ({
+      id: bill.id, cardId: bill.cardId, due: bill.due, total: Number(bill.total), payments: bill.payments,
+      ...(bill.reviewed_remaining !== null && { remainingReview: {
+        amount: Number(bill.reviewed_remaining), on: bill.remaining_reviewed_on, reportedTotal: Number(bill.reviewed_total),
+      } }),
+    })),
       movements: movements.map((row) => row.refundOf ? { ...row, owner: owners.get(row.refundOf) ?? "unknown" } : row),
       people: legacy.people };
   }
@@ -307,6 +313,17 @@ export class LedgerRepository {
 
   async addInstrument(userId: string, item: Instrument) {
     return this.transaction(userId, (client, budget) => this.writeInstrument(client, budget, item));
+  }
+
+  async reviewBillRemaining(userId: string, id: string, amount: number, expectedTotal: number, date: string) {
+    return this.transaction(userId, async (client, budget) => {
+      const result = await client.query(
+        `UPDATE ledger_bills SET reviewed_remaining=$3,remaining_reviewed_on=$4,reviewed_total=total
+         WHERE budget_id=$1 AND id=$2 AND total=$5`, [budget, id, amount, date, expectedTotal],
+      );
+      if (!result.rowCount)
+        throw new ConflictError("A fatura mudou ou está indisponível. Atualize os dados antes de confirmar.");
+    });
   }
 
   async selectAccount(userId: string, id: string, included: boolean, confirmIndependent = false) {

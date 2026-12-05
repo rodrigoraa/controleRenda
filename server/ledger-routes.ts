@@ -37,6 +37,16 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     const user = await requireAccount(request);
     return { ...await repo.read(user.id, today()), bankSync: syncStatus(user.email) };
   });
+  app.put("/api/ledger/bills/:id/remaining", async (request, reply) => {
+    const user = await requireAccount(request);
+    const key = z.object({ id }).parse(request.params).id;
+    const { remaining, expectedTotal } = z.object({
+      remaining: z.number().int().min(0).max(100_000_000_000),
+      expectedTotal: z.number().int().min(-100_000_000_000).max(100_000_000_000),
+    }).strict().parse(request.body);
+    await repo.reviewBillRemaining(user.id, key, remaining, expectedTotal, today());
+    return reply.code(204).send();
+  });
   app.post("/api/ledger/instruments", async (request, reply) => {
     const user = await requireAccount(request);
     const item = z.discriminatedUnion("kind", [

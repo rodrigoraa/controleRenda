@@ -33,3 +33,32 @@ it("põe a compra conectada no início, identifica o responsável e mostra quatr
   await user.click(within(nav).getByRole("button", { name: "Futuro" }));
   expect(screen.getByRole("heading", { name: "Simular compra" })).toBeInTheDocument();
 });
+
+it("encaminha uma fatura vencida para revisão e atualiza o painel quando ela é confirmada como quitada", async () => {
+  const ledger: Ledger = {
+    instruments: [
+      { id: "account", kind: "account", name: "Conta", included: true, balance: 300_000 },
+      { id: "gold", kind: "card", name: "Gold", included: true },
+    ],
+    bills: [{ id: "old", cardId: "gold", due: "2026-10-10", total: 245_771 }],
+    movements: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      expect(path).toBe("/api/ledger/bills/old/remaining");
+      expect(JSON.parse(String(init.body))).toEqual({ remaining: 0, expectedTotal: 245_771 });
+      ledger.bills[0].remainingReview = { amount: 0, on: localDate(), reportedTotal: 245_771 };
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(ledger);
+  }));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Conferir faturas" }));
+  await user.click(screen.getByText("Restante em revisão"));
+  await user.type(screen.getByRole("textbox", { name: /Valor em aberto no banco/ }), "0");
+  await user.click(screen.getByRole("button", { name: "Confirmar valor em aberto" }));
+  await screen.findByText("Alteração salva.");
+  await user.click(screen.getByRole("button", { name: "Início" }));
+  expect(screen.queryByRole("button", { name: "Conferir faturas" })).not.toBeInTheDocument();
+});

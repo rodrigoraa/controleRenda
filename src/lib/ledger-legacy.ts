@@ -16,7 +16,8 @@ export function legacyLedger(state: State, today: string): Ledger {
         id: `legacy:${entry.key}`, origin: "legacy", description: entry.description,
         instrumentId: card ? legacyCard : legacyAccount, amount: entry.amount, owner: entry.owner,
         kind: card ? "purchase" : entry.kind,
-        date: entry.settledOn ?? entry.date, status: card || entry.settledOn ? "posted" : "planned",
+        date: entry.settledOn ?? entry.date,
+        status: entry.settledOn || (card && (entry.repeat === "none" || entry.date <= today)) ? "posted" : "planned",
         ...(card && { due: dateInMonth(month, state.settings.invoiceDay), estimatedDue: true }),
         ...(entry.category && { category: entry.category }),
         ...(entry.installment && {
