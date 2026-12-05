@@ -72,3 +72,9 @@ Após aprovação da validação em cópia, interrompa as gravações, faça um 
 Para reverter a interface sem apagar o banco, defina `FINANCE_LEGACY_MODE=true` e recrie a aplicação. Lance um backup completo antes da troca. Os dados escritos só pela V2 continuam no PostgreSQL e voltam a aparecer ao reativá-la. A interface anterior lê os registros anteriores à V2. Se precisar restaurar o estado físico de um dump, use o [procedimento de backup e reversão do README](../README.md#backups). Preserve também uma cópia pós-atualização para recuperar as gravações feitas depois do corte.
 
 A validação desta branch usa dados sintéticos locais. A comparação de um dump real e a aprovação de vínculos entre instrumentos legados e conectados continuam necessárias para a entrada em produção.
+
+## Apagar lançamentos manuais e legados de um usuário
+
+Use `scripts/reset-manual-finances.sql` para manter apenas as contas, cartões, faturas e movimentações importados. A operação apaga os lançamentos manuais e legados do e-mail informado, inclusive recorrências, repasses, pagamentos, saldos manuais e fila legada. Usuários, pessoas cadastradas, conexões, preferências das contas conectadas e identificadores bancários de revisão são preservados.
+
+Faça um backup completo antes de aplicar. Passe `-v "account_email=$CONTA"` ao `psql` com `-X` e o arquivo na entrada padrão. Por padrão, o script mostra os quantitativos e termina com rollback. Acrescente `-v apply=on` para aplicar a exclusão. O script exige exatamente um orçamento e executa a limpeza em uma transação. O backup anterior pode recuperar os dados excluídos.
