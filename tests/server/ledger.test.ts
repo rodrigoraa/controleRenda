@@ -62,6 +62,20 @@ it("permite vincular ocorrência prevista ao débito efetivado sem repetir a sa�
   expect(data.months[0].closing).toBe(240_000);
 });
 
+it("exige confirmação explícita antes de somar a conta legada ao saldo conectado", async () => {
+  const { id, email } = await user();
+  await repo.setManualBalance(id, "legacy-account", 255_079, date);
+  await repo.import(email, { instruments: [{ ...bank, institution: "bb", balance: 214_547 }], movements: [], bills: [] });
+  await repo.selectAccount(id, "legacy-account", true);
+  expect(calculateLedger(await repo.read(id, date), date)).toMatchObject({ available: null, selectionRequired: true });
+  await repo.selectAccount(id, "legacy-account", true, true);
+  expect(calculateLedger(await repo.read(id, date), date).available).toBe(469_626);
+  await repo.mergeLegacyInstrument(id, "legacy-account", bank.id);
+  const linked = await repo.read(id, date);
+  expect(calculateLedger(linked, date).available).toBe(214_547);
+  expect(linked.instruments.find((item) => item.id === "legacy-account")).toMatchObject({ balance: 255_079, included: false });
+});
+
 it("sinaliza desaparecimento de pendência apenas numa janela completa e restaura a linha se reaparecer", async () => {
   const { id, email } = await user();
   await repo.import(email, { instruments: [bank], movements: [pending], bills: [] });
@@ -167,10 +181,15 @@ it("preserva os dados das migrações 001–006 ao atualizar uma cópia no Postg
        VALUES($1,$2,'nubank','account',$3,'Dispensada',1234)`, [user.id, dismissed, date],
     );
     const before = await old.readBudget(user.id);
+    const v2Files = (await readdir("server/migrations")).filter((file) => /^00[7-9]_/.test(file));
+    await Promise.all(v2Files.map((file) => copyFile(join("server/migrations", file), join(migrations, file))));
+    await migrate(stage, migrations);
+    await stage.query("UPDATE ledger_instruments SET selection_confirmed=true WHERE id='legacy-account'");
     await migrate(stage);
     const updated = new LedgerRepository(stage);
     expect(await old.readBudget(user.id)).toEqual(before);
     const ledger = await updated.read(user.id, date);
+    expect(ledger.instruments.find((item) => item.id === "legacy-account")).toMatchObject({ included: true, selectionConfirmed: false });
     expect(ledger.movements.filter((row) => row.installment).map((row) => row.amount)).toEqual([30_001, 30_000]);
     expect(ledger.movements.filter((row) => row.kind === "income")).toHaveLength(3);
     expect(ledger.movements.some((row) => row.description === "Dispensada")).toBe(false);

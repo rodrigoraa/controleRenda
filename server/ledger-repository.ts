@@ -309,13 +309,13 @@ export class LedgerRepository {
     return this.transaction(userId, (client, budget) => this.writeInstrument(client, budget, item));
   }
 
-  async selectAccount(userId: string, id: string, included: boolean) {
+  async selectAccount(userId: string, id: string, included: boolean, confirmIndependent = false) {
     return this.transaction(userId, async (client, budget) => {
       if (id === legacyAccount) {
         await client.query(
-          `INSERT INTO ledger_instruments(budget_id,id,kind,name,included,selection_confirmed) VALUES($1,$2,'account','Conta legada',$3,true)
-           ON CONFLICT (budget_id,id) DO UPDATE SET included=EXCLUDED.included,selection_confirmed=true
-           WHERE ledger_instruments.replacement_id IS NULL`, [budget, id, included],
+          `INSERT INTO ledger_instruments(budget_id,id,kind,name,included,selection_confirmed) VALUES($1,$2,'account','Conta legada',$3,$4)
+           ON CONFLICT (budget_id,id) DO UPDATE SET included=EXCLUDED.included,selection_confirmed=EXCLUDED.selection_confirmed
+           WHERE ledger_instruments.replacement_id IS NULL`, [budget, id, included, included && confirmIndependent],
         );
       } else {
         const result = await client.query("UPDATE ledger_instruments SET included=$3 WHERE budget_id=$1 AND id=$2 AND kind='account'", [budget, id, included]);
@@ -337,7 +337,7 @@ export class LedgerRepository {
       const { state } = await this.budgets.readBudget(userId, client);
       await client.query(
         `INSERT INTO ledger_instruments(budget_id,id,kind,name,included,selection_confirmed,replacement_id)
-         VALUES($1,$2,$3,$4,$5,$5,$6) ON CONFLICT(budget_id,id) DO UPDATE SET
+         VALUES($1,$2,$3,$4,$5,false,$6) ON CONFLICT(budget_id,id) DO UPDATE SET
          included=EXCLUDED.included,selection_confirmed=false,replacement_id=EXCLUDED.replacement_id`,
         [budget, id, kind, kind === "account" ? "Conta legada" : state.settings.cardName, replacement === null, replacement],
       );

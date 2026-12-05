@@ -122,7 +122,9 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           Cadastre uma conta para informar seu saldo inicial.{" "}
           <button className="ledger-link" type="button" onClick={() => setDialog("instrument")}>Cadastrar conta</button>
         </Alert>}
-        {overview.selectionRequired && <Alert color="yellow">Confirme em Configurações se o saldo legado representa uma conta independente das contas conectadas.</Alert>}
+        {overview.selectionRequired && <Alert color="yellow">
+          A conta legada pode representar o saldo de um banco conectado. Em Configurações, vincule a conta correspondente ou confirme que os saldos são separados.
+        </Alert>}
         {page === "home" && (overview.accounts.some((account) => account.included && account.stale) ||
           ledger.bankSync?.sources.some((item) => item.status !== "ready")) &&
           <Alert color="yellow">Há contas com dados bancários desatualizados ou incompletos. Confira a data no saldo de cada conta.</Alert>}
@@ -558,7 +560,7 @@ function SettingsView({ ledger, overview, user, onLogout, write, openInstrument,
             void run(() => write(`/ledger/instruments/${encodeURIComponent(account.id)}/selection`, "PUT", { included }));
           }} />)}
         {overview.selectionRequired && <Button variant="light" disabled={busy}
-          onClick={() => void run(() => write("/ledger/instruments/legacy-account/selection", "PUT", { included: true }))}>Confirmar conta legada independente</Button>}
+          onClick={() => void run(() => write("/ledger/instruments/legacy-account/selection", "PUT", { included: true, confirmIndependent: true }))}>Confirmar conta legada independente</Button>}
         {ledger.instruments.filter((item) => item.legacy).map((item) => <LegacyLink key={item.id} instrument={item}
           options={ledger.instruments.filter((option) => !option.legacy && option.kind === item.kind)}
           write={write} />)}

@@ -20,6 +20,8 @@ O login, os cookies, a verificação de origem e o vínculo entre sessão e cont
 
 O adaptador legado evita copiar um lançamento para uma segunda fonte editável. Correções feitas na V2 são persistidas nas tabelas novas e aplicadas à leitura unificada. As tabelas anteriores permanecem disponíveis para auditoria e reversão operacional.
 
+A seleção da conta legada indica que ela participa do controle. Para somar o saldo legado aos saldos bancários, confirme também que o dinheiro pertence a uma conta independente. A migration 010 reabre confirmações antigas porque as duas ações enviavam o mesmo comando.
+
 ## Regras financeiras
 
 - A conta manual usa o saldo informado como referência. A conta conectada usa a última referência válida disponível no provedor. Movimentos confirmados posteriores alteram o disponível. Pendências bancárias anteriores ao saldo disponível podem já estar bloqueadas pelo banco. A projeção evita a segunda dedução e o extrato conserva a pendência para conferência.

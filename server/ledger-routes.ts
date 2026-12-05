@@ -52,8 +52,10 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
   app.put("/api/ledger/instruments/:id/selection", async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
-    const { included } = z.object({ included: z.boolean() }).strict().parse(request.body);
-    await repo.selectAccount(user.id, key, included);
+    const { included, confirmIndependent } = z.object({
+      included: z.boolean(), confirmIndependent: z.literal(true).optional(),
+    }).strict().refine((value) => !value.confirmIndependent || (value.included && key === "legacy-account")).parse(request.body);
+    await repo.selectAccount(user.id, key, included, confirmIndependent);
     return reply.code(204).send();
   });
   app.put("/api/ledger/instruments/:id/legacy-link", async (request, reply) => {
