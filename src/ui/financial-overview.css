@@ -757,3 +757,111 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* =========================================================================
+   VISÃO GERAL SIMPLIFICADA
+   1. Saldo em destaque único (hero) — 2. Fatura — 3. Próximo mês.
+   Detalhes secundários ficam recolhidos em <details>.
+   ========================================================================= */
+.fo-hero {
+  grid-column: 1 / -1;
+  background: var(--cr-surface);
+  border: 1px solid var(--cr-border);
+  border-radius: var(--cr-rounded-lg, 1.25rem);
+  padding: 20px;
+}
+
+.fo-hero-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--cr-muted);
+  margin: 0;
+}
+
+.fo-hero-amount {
+  display: block;
+  margin: 8px 0;
+  font: 800 clamp(2rem, 8vw, 3rem) / 1.15 var(--cr-display);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.fo-hero-amount.positive {
+  color: var(--cr-primary);
+}
+
+.fo-hero-amount.negative {
+  color: var(--cr-danger);
+}
+
+.fo-hero p {
+  color: var(--cr-muted);
+  font-size: 0.875rem;
+  margin: 4px 0 0;
+}
+
+.fo-hero .fo-card-box-action {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cr-border);
+}
+
+.fo-invoice {
+  grid-column: 1 / -1;
+  background: var(--cr-surface);
+  border: 1px solid var(--cr-border);
+  border-radius: var(--cr-rounded-lg, 1.25rem);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fo-invoice-remaining {
+  margin: 8px 0 0;
+  font-size: 0.95rem;
+}
+
+.fo-details-inline summary,
+.fo-details summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--cr-primary);
+}
+
+.fo-details-inline summary {
+  font-size: 0.875rem;
+  padding: 10px 0;
+}
+
+.fo-details {
+  grid-column: 1 / -1;
+  background: var(--cr-surface);
+  border: 1px solid var(--cr-border);
+  border-radius: var(--cr-rounded-lg, 1.25rem);
+  padding: 12px 20px;
+}
+
+.fo-details summary {
+  font-size: 1rem;
+  color: var(--cr-ink);
+}
+
+.fo-details .fo-all-cards-grid {
+  margin-top: 12px;
+}
+
+.fo-details .fo-bank-balance {
+  margin-top: 12px;
+}
+
+.fo-details .fo-connected-bills {
+  border: 0;
+  padding: 0;
+}
