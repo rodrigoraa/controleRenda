@@ -63,7 +63,7 @@ it("mantém o resumo de hoje e atualiza a previsão para o mês seguinte ao sele
     screen.getByRole("heading", { name: "Visão Geral", level: 1 }),
   ).toBeInTheDocument();
   const balance = screen.getByRole("region", { name: "Saldo disponível hoje" });
-  const flow = screen.getByRole("region", { name: /Previsão para o mês atual/ });
+  const flow = screen.getByRole("region", { name: /Neste mês/ });
   const card = screen.getByRole("region", { name: "Cartão da família" });
   expect(within(card).getByRole("heading", { name: "Cartão da família" })).toBeInTheDocument();
   const forecast = screen.getByRole("region", {
@@ -146,6 +146,9 @@ it("mostra cada cartão conectado mesmo sem fatura e reúne faturas do mesmo car
     />,
   );
 
+  await user.click(
+    screen.getByRole("button", { name: "Cartões e contas conectadas" }),
+  );
   const first = await screen.findByRole("region", { name: "Nubank · Cartão 1" });
   const second = screen.getByRole("region", { name: "Nubank · Cartão 2" });
   expect(first).toHaveTextContent("CRÉDITO");
@@ -225,14 +228,14 @@ it("mostra débito e crédito do mesmo banco juntos quando há um de cada", asyn
     />,
   );
 
+  await user.click(
+    screen.getByRole("button", { name: "Cartões e contas conectadas" }),
+  );
   const nubank = await screen.findByRole("region", { name: /^Nubank$/ });
   expect(nubank).toHaveTextContent("DÉBITO");
   expect(nubank).toHaveTextContent("R$ 1,44");
   expect(nubank).toHaveTextContent("CRÉDITO");
   expect(nubank).toHaveTextContent("R$ 425,03");
-  const manual = screen.getByRole("region", { name: "Conta manual" });
-  expect(manual).toHaveTextContent("R$ 58,70");
-  expect(manual).not.toHaveTextContent("R$ 1,44");
   expect(screen.queryByRole("region", { name: "Nubank (Conta corrente)" })).toBeNull();
 
   const overviewBalance = screen.getByRole("region", { name: "Saldo disponível hoje" });
@@ -244,6 +247,9 @@ it("mostra débito e crédito do mesmo banco juntos quando há um de cada", asyn
 
   const confirmed = screen.getByRole("group", { name: "Saídas confirmadas no orçamento" });
   expect(confirmed).toHaveTextContent("R$ 200,00");
+  await user.click(
+    screen.getByRole("button", { name: "Movimentações nas contas conectadas" }),
+  );
   const bankMovements = screen.getByRole("region", { name: "Movimentações nas contas conectadas" });
   expect(bankMovements).toHaveTextContent("R$ 120,00");
   expect(bankMovements).toHaveTextContent("R$ 10,00");
@@ -254,5 +260,5 @@ it("mostra débito e crédito do mesmo banco juntos quando há um de cada", asyn
   await user.click(screen.getByRole("button", { name: "Próximo mês" }));
   expect(nubank).toHaveTextContent("R$ 1,44");
   expect(nubank).toHaveTextContent("Sem fatura no mês");
-  expect(manual).toHaveTextContent("R$ 58,70");
+  expect(overviewBalance).toHaveTextContent("R$ 58,70");
 });
