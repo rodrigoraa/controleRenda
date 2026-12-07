@@ -526,17 +526,30 @@ function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger;
 function Cards({ ledger, overview, decide, disabled, today, write }: {
   ledger: Ledger; overview: Overview; decide: Decide; disabled: boolean; today: string; write: Write;
 }) {
-  const cards = ledger.instruments.filter((item) => item.kind === "card" && (!item.replacementId));
-  return <div className="ledger-columns">
+  const cards = ledger.instruments.filter((item) => item.kind === "card");
+  return <div className="ledger-cards">
     {cards.map((card) => {
+      const linkedCard = cards.find((item) => item.id === card.replacementId);
       const reported = ledger.pendingCardPurchases === undefined ? [] : ledger.bills.filter((bill) => bill.cardId === card.id);
       const reportedCurrent = reported.find((bill) => bill.due >= today) ?? reported.at(-1);
       const bills = overview.bills.filter((bill) => bill.cardId === card.id && (bill.due >= today.slice(0, 7) + "-01" || bill.outstanding > 0));
       const current = bills.find((bill) => bill.due >= today) ?? bills.find((bill) => bill.outstanding > 0 && !bill.requiresReview);
       return <section className="ledger-panel" key={card.id}>
-        <h2>{card.name}</h2>
-        <p>{card.sync === "ready" ? "Sincronizado" : card.institution ? "Sincronização incompleta ou indisponível" : "Controle manual"}
-          {card.closingDay ? ` · Fecha dia ${card.closingDay}` : ""}{card.dueDay ? ` · Vence dia ${card.dueDay}` : ""}</p>
+        <div className="ledger-card-face" data-bank={card.institution}>
+          <div className="ledger-card-brand">
+            <span className="ledger-card-chip" aria-hidden="true" />
+            <span>{card.institution ? bankNames[card.institution] : "Crédito"}</span>
+          </div>
+          <div>
+            <h2>{card.name}</h2>
+            {(card.closingDay || card.dueDay) && <div className="ledger-card-dates">
+              {card.closingDay && <span>Fecha dia {card.closingDay}</span>}
+              {card.dueDay && <span>Vence dia {card.dueDay}</span>}
+            </div>}
+          </div>
+        </div>
+        <p>{linkedCard ? `Vinculado a ${linkedCard.name}` : card.sync === "ready" ? "Sincronizado"
+          : card.institution ? "Sincronização incompleta ou indisponível" : "Controle manual"}</p>
         {ledger.pendingCardPurchases !== undefined && card.institution && <>
           {reportedCurrent ? <p className="ledger-current-bill">Total informado pelo banco <strong>{money(reportedCurrent.total)}</strong>
             <span>Vencimento {dateLabel(reportedCurrent.due)} · Consulta</span></p> : <p>O banco ainda não informou o total da fatura.</p>}
@@ -548,7 +561,7 @@ function Cards({ ledger, overview, decide, disabled, today, write }: {
         </>}
         {current ? <p className="ledger-current-bill">{ledger.pendingCardPurchases === undefined ? "Fatura atual" : "Lançamentos do orçamento"}
           <strong>{current.requiresReview ? "Em revisão" : money(current.outstanding)}</strong><span>Vencimento {dateLabel(current.due)}</span></p>
-          : <p>{ledger.pendingCardPurchases === undefined ? "Sem fatura atual confirmada." : "Nenhum lançamento no orçamento para este cartão."}</p>}
+          : !linkedCard && <p>{ledger.pendingCardPurchases === undefined ? "Sem fatura atual confirmada." : "Nenhum lançamento no orçamento para este cartão."}</p>}
         {bills.map((bill) => <details className="ledger-bill" key={bill.id}>
           <summary>{dateLabel(bill.due)}{bill.estimated ? " · Estimada" : ""}<strong>{bill.requiresReview ? "Restante em revisão" : `${money(bill.outstanding)} restante`}</strong></summary>
           <dl className="ledger-results">

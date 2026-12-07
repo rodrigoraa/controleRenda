@@ -7,6 +7,31 @@ import type { Ledger } from "../src/lib/ledger";
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("mostra todos os cartões cadastrados, inclusive sem fatura ou vinculados a outro cartão", async () => {
+  const ledger: Ledger = {
+    instruments: [
+      { id: "account", kind: "account", name: "Conta corrente", included: true },
+      { id: "manual", kind: "card", name: "Cartão viagem", included: false, closingDay: 20, dueDay: 27 },
+      { id: "connected", kind: "card", name: "Cartão principal", included: true, institution: "nubank" },
+      { id: "linked", kind: "card", name: "Cartão antigo", included: false, replacementId: "connected" },
+    ],
+    bills: [], movements: [], pendingCardPurchases: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await screen.findByText("Nenhuma compra pendente.");
+  await user.click(screen.getByRole("button", { name: "Cartões" }));
+
+  const manual = screen.getByRole("heading", { name: "Cartão viagem" }).closest(".ledger-card-face");
+  expect(manual).toHaveTextContent("Fecha dia 20");
+  expect(manual).toHaveTextContent("Vence dia 27");
+  expect(screen.getByRole("heading", { name: "Cartão principal" }).closest(".ledger-card-face")).toHaveTextContent("Nubank");
+  expect(screen.getByRole("heading", { name: "Cartão antigo" }).closest(".ledger-card-face")).toBeVisible();
+  expect(screen.getByText("Vinculado a Cartão principal")).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Conta corrente" })).not.toBeInTheDocument();
+});
+
 it("separa a fatura do banco e registra a compra pendente somente sob escolha do usuário", async () => {
   const due = `${addMonths(monthOf(localDate()), 1)}-10`;
   const ledger: Ledger = {

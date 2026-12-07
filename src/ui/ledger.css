@@ -113,6 +113,44 @@
 .ledger-panel h2 { font-size: 1.16rem; margin: 0 0 10px; }
 .ledger-panel p { margin: .5rem 0 1rem; color: var(--cr-muted); }
 .ledger-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.ledger-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.ledger-card-face {
+  --card-start: #30465d;
+  --card-end: #15243a;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+  aspect-ratio: 1.65;
+  padding: clamp(14px, 3vw, 24px);
+  border-radius: 15px;
+  color: #fff;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgb(255 255 255 / 13%), transparent 65%),
+    linear-gradient(135deg, var(--card-start), var(--card-end));
+  overflow-wrap: anywhere;
+}
+.ledger-card-face[data-bank="nubank"] { --card-start: #592e89; --card-end: #2e164a; }
+.ledger-card-face[data-bank="bb"] { --card-start: #354e91; --card-end: #162857; }
+.ledger-card-face[data-bank="mercado-pago"] { --card-start: #175a7d; --card-end: #0c314e; }
+.ledger-card-brand { display: flex; justify-content: space-between; align-items: center; gap: 14px; text-align: right; font-size: .85rem; }
+.ledger-card-chip {
+  flex: 0 0 34px;
+  height: 26px;
+  border: 1px solid #ad9569;
+  border-radius: 6px;
+  background:
+    linear-gradient(90deg, transparent 31%, #ad9569 32% 35%, transparent 36% 64%, #ad9569 65% 68%, transparent 69%),
+    linear-gradient(0deg, transparent 30%, #ad9569 31% 35%, transparent 36% 64%, #ad9569 65% 69%, transparent 70%),
+    linear-gradient(135deg, #f5e5bc, #ceb079);
+}
+.ledger-card-face h2 { margin: 0; color: inherit; font-size: clamp(1.15rem, 2.7vw, 1.4rem); line-height: 1.2; }
+.ledger-card-dates { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 7px; font-size: .85rem; }
 .ledger-chart svg { display: block; width: 100%; height: 200px; }
 .ledger-chart-zero { stroke: var(--cr-border); stroke-width: 1.5; }
 .ledger-chart-line { stroke: var(--cr-primary); stroke-width: 3; fill: none; stroke-linecap: round; stroke-linejoin: round; }
