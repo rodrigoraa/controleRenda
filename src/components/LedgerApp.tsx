@@ -587,7 +587,7 @@ function CardPurchaseQueue({ ledger, write, busy }: { ledger: Ledger; write: Wri
         </div>
         <form className="ledger-form" onSubmit={(event) => {
           event.preventDefault();
-          const due = String(new FormData(event.currentTarget).get("due") ?? "");
+          const due = row.due ?? String(new FormData(event.currentTarget).get("due") ?? "");
           void review(row, "register", due);
         }}>
           {row.due ? <small>Vencimento {dateLabel(row.due)}</small>
