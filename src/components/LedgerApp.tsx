@@ -136,41 +136,60 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
             <button className="ledger-link" type="button" onClick={() => go("cards")}>Conferir faturas</button>
           </Alert>}
         {page === "home" && <>
-          <section className="ledger-metrics" aria-label="Resumo financeiro">
-            <Metric label="Saldo disponível hoje" amount={overview.available} primary>
+          <section className="ledger-panel ledger-balance" aria-labelledby="ledger-balance-title">
+            <h2 id="ledger-balance-title">Saldo disponível hoje</h2>
+            <strong className="ledger-balance-amount">{formatAmount(overview.available)}</strong>
+            {overview.accounts.length > 0 && <details className="ledger-disclosure ledger-balance-accounts">
+              <summary>Ver saldos por conta</summary>
               <AccountList accounts={overview.accounts} />
-            </Metric>
-            <Metric label="Meus gastos no mês" amount={overview.personal} subtitle={`Total ${money(overview.spent)}`}>
-              <p>A identificar {money(overview.unassigned)}</p>
-              <ul className="ledger-simple-list">{overview.spending.filter((row) => row.owner === "me").map((row) => <li key={row.id}>{row.description}<strong>{money(row.amount)}</strong></li>)}</ul>
-            </Metric>
-            <Metric label="A pagar neste mês" amount={overview.months[0].incomplete ? null : overview.months[0].outflows}>
-              {overview.months[0].incomplete && <p>Compromissos fora da revisão · {money(overview.months[0].outflows)}</p>}
-              <ProjectionItems month={overview.months[0]} outgoing />
-            </Metric>
-            <Metric label="A receber de outras pessoas" amount={overview.receivable}>
-              {overview.receivables.map((row) => <details key={row.person}>
-                <summary>{peopleOptions(ledger).find((person) => person.value === row.person)?.label} · {money(row.outstanding)}</summary>
-                <p>Compras após estornos {money(row.owed)} · Repasses recebidos {money(row.received)}</p>
-                <MovementList rows={row.items} ledger={ledger} decide={decide} disabled={saving} readOnly />
-              </details>)}
-            </Metric>
-            <Metric label="Saldo previsto no fim do mês" amount={overview.months[0].closing}>
-              <ProjectionItems month={overview.months[0]} />
-            </Metric>
+            </details>}
           </section>
-          <ProjectionChart overview={overview} choose={(index) => { setMonthIndex(index); go("future"); }} />
+          <section className="ledger-month-summary" aria-labelledby="ledger-month-summary">
+            <h2 id="ledger-month-summary">Neste mês</h2>
+            <div className="ledger-metrics">
+              <Metric label="Meus gastos no mês" amount={overview.personal} subtitle={`Total ${money(overview.spent)}`}>
+                <p>A identificar {money(overview.unassigned)}</p>
+                <ul className="ledger-simple-list">{overview.spending.filter((row) => row.owner === "me").map((row) => <li key={row.id}>{row.description}<strong>{money(row.amount)}</strong></li>)}</ul>
+              </Metric>
+              <Metric label="A pagar neste mês" amount={overview.months[0].incomplete ? null : overview.months[0].outflows}>
+                {overview.months[0].incomplete && <p>Compromissos fora da revisão · {money(overview.months[0].outflows)}</p>}
+                <ProjectionItems month={overview.months[0]} outgoing />
+                <button className="ledger-link" type="button" onClick={() => go("cards")}>Ver faturas e responsáveis</button>
+              </Metric>
+              <Metric label="A receber de outras pessoas" amount={overview.receivable}>
+                {overview.receivables.length === 0 && <p>Nenhum repasse a receber.</p>}
+                {overview.receivables.map((row) => <details key={row.person}>
+                  <summary>{peopleOptions(ledger).find((person) => person.value === row.person)?.label} · {money(row.outstanding)}</summary>
+                  <p>Compras após estornos {money(row.owed)} · Repasses recebidos {money(row.received)}</p>
+                  <MovementList rows={row.items} ledger={ledger} decide={decide} disabled={saving} readOnly />
+                </details>)}
+              </Metric>
+              <Metric label="Saldo previsto no fim do mês" amount={overview.months[0].closing}>
+                <ProjectionItems month={overview.months[0]} />
+              </Metric>
+            </div>
+          </section>
           <div className="ledger-columns">
             <section className="ledger-panel"><h2>Compras a identificar</h2>
               {overview.pendingOwner.length ? <MovementList rows={overview.pendingOwner.slice(0, 6)} ledger={ledger} decide={decide} disabled={saving} write={write} />
                 : <p>Nenhuma compra a identificar.</p>}
               <button className="ledger-link" type="button" onClick={() => go("movements")}>Ver movimentações</button>
             </section>
-            <section className="ledger-panel"><h2>Compras recentes</h2>
-              <MovementList ledger={ledger} decide={decide} disabled={saving} readOnly rows={ledger.movements
-                .filter((row) => row.kind === "purchase" && !row.linkedTo && row.status !== "cancelled" && row.date <= today)
-                .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6)} />
-            </section>
+            <div className="ledger-home-details">
+              <details className="ledger-panel ledger-disclosure">
+                <summary>Compras recentes</summary>
+                <MovementList ledger={ledger} decide={decide} disabled={saving} readOnly rows={ledger.movements
+                  .filter((row) => row.kind === "purchase" && !row.linkedTo && row.status !== "cancelled" && row.date <= today)
+                  .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6)} />
+              </details>
+              <details className="ledger-panel ledger-disclosure">
+                <summary>Evolução do saldo</summary>
+                <ProjectionChart overview={overview} />
+                <button className="ledger-link" type="button" onClick={() => { setMonthIndex(0); go("future"); }}>
+                  Ver projeção completa
+                </button>
+              </details>
+            </div>
           </div>
         </>}
         {page === "movements" && <Movements ledger={ledger} decide={decide} disabled={saving} today={today} write={write} />}
@@ -218,10 +237,10 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
   </div>;
 }
 
-function Metric({ label, amount, children, primary, subtitle }: {
-  label: string; amount: number | null; children: ReactNode; primary?: boolean; subtitle?: string;
+function Metric({ label, amount, children, subtitle }: {
+  label: string; amount: number | null; children: ReactNode; subtitle?: string;
 }) {
-  return <details className={`ledger-metric${primary ? " ledger-metric-primary" : ""}`}>
+  return <details className="ledger-metric">
     <summary><span>{label}</span><strong>{formatAmount(amount)}</strong>{subtitle && <small>{subtitle}</small>}</summary>
     <div className="ledger-metric-details">{children}</div>
   </details>;
@@ -245,26 +264,26 @@ function ProjectionItems({ month, outgoing }: { month: Overview["months"][number
   </li>)}</ul> : <p>Nenhum compromisso no período.</p>;
 }
 
-function ProjectionChart({ overview, selected, choose }: { overview: Overview; selected?: number; choose: (index: number) => void }) {
+function ProjectionChart({ overview, selected, choose }: { overview: Overview; selected?: number; choose?: (index: number) => void }) {
   const amounts = overview.months.flatMap((month) => month.closing === null ? [] : [month.closing]);
   const min = Math.min(0, ...amounts), max = Math.max(1, ...amounts);
   const y = (value: number) => 168 - ((value - min) / (max - min)) * 140;
   const x = (index: number) => 26 + index * (548 / Math.max(1, overview.months.length - 1));
-  return <section className="ledger-panel ledger-chart">
-    <h2>Evolução do saldo</h2>
+  return <div className={choose ? "ledger-panel ledger-chart" : "ledger-chart"}>
+    {choose && <h2>Evolução do saldo</h2>}
     {amounts.length === 0 ? <p>O gráfico aparece quando houver um saldo de referência disponível.</p> : <>
       <svg viewBox="0 0 600 192" role="img" aria-label="Evolução do saldo projetado mês a mês">
         <path d={`M 14 ${y(0)} H 586`} className="ledger-chart-zero" />
         <polyline points={amounts.map((value, index) => `${x(index)},${y(value)}`).join(" ")} className="ledger-chart-line" />
         {amounts.map((value, index) => <circle key={index} cx={x(index)} cy={y(value)} r={selected === index ? 7 : 4.5} />)}
       </svg>
-      <div className="ledger-chart-months">
+      {choose && <div className="ledger-chart-months">
         {overview.months.map((month, index) => <button type="button" key={month.month} aria-pressed={selected === index} onClick={() => choose(index)}>
           {monthLabel(month.month, true)}<strong>{formatAmount(month.closing)}</strong>
         </button>)}
-      </div>
+      </div>}
     </>}
-  </section>;
+  </div>;
 }
 
 type Decide = (row: Movement, value: Record<string, unknown>) => Promise<void>;

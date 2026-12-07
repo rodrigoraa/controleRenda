@@ -7,6 +7,35 @@ import type { Ledger } from "../src/lib/ledger";
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("destaca o saldo selecionado e recolhe os detalhes e a projeção no Início", async () => {
+  const ledger: Ledger = {
+    instruments: [
+      { id: "account", kind: "account", name: "Conta principal", included: true, balance: 300_000 },
+      { id: "reserve", kind: "account", name: "Reserva", included: false, balance: 87_000 },
+    ],
+    bills: [],
+    movements: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  const balance = await screen.findByRole("region", { name: "Saldo disponível hoje" });
+  expect(within(balance).getAllByText(/R\$\s3\.000,00/)[0]).toBeVisible();
+  const accounts = within(balance).getByText("Ver saldos por conta", { selector: "summary" });
+  expect(accounts.closest("details")).not.toHaveAttribute("open");
+  await user.click(accounts);
+  expect(within(balance).getByText("Reserva")).toBeVisible();
+  expect(within(balance).getByText(/Fora da projeção/)).toBeVisible();
+
+  const chart = screen.getByText("Evolução do saldo", { selector: "summary" });
+  expect(chart.closest("details")).not.toHaveAttribute("open");
+  await user.click(chart);
+  expect(screen.getByRole("img", { name: "Evolução do saldo projetado mês a mês" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Ver projeção completa" }));
+  expect(screen.getByRole("heading", { name: "Futuro", level: 1 })).toBeVisible();
+  expect(screen.getByLabelText("Horizonte da projeção")).toBeVisible();
+});
+
 it("põe a compra conectada no início, identifica o responsável e mostra quatro áreas", async () => {
   const ledger: Ledger = {
     instruments: [{ id: "account", kind: "account", name: "Conta", included: true, balance: 300_000 }],
