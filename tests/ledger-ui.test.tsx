@@ -7,6 +7,46 @@ import type { Ledger } from "../src/lib/ledger";
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("edita a data inicial da série a partir de uma ocorrência e abre o novo período", async () => {
+  const month = monthOf(localDate());
+  const original = `${addMonths(month, -1)}-12`;
+  const corrected = `${addMonths(month, -2)}-18`;
+  const ledger: Ledger = {
+    instruments: [{ id: "cash", kind: "account", name: "Conta", included: true, balance: 30_000 }],
+    bills: [], pendingCardPurchases: [],
+    movements: [
+      { id: "rent", instrumentId: "cash", kind: "expense", amount: 5_000, description: "Aluguel",
+        origin: "manual", owner: "me", status: "posted", date: original, repeat: { every: 1 } },
+      { id: `rent:${month}-12`, seriesId: "rent", instrumentId: "cash", kind: "expense", amount: 5_000,
+        description: "Aluguel", origin: "manual", owner: "me", status: "planned", date: `${month}-12` },
+    ],
+  };
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      expect(path).toBe("/api/ledger/movements/rent/date");
+      expect(JSON.parse(String(init.body))).toEqual({ date: corrected, expectedDate: original });
+      ledger.movements[0].date = corrected;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(ledger);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await screen.findByText("Nenhuma compra pendente.");
+  await user.click(screen.getByRole("button", { name: "Movimentações" }));
+  await user.click(screen.getByRole("button", { name: /Editar data.*Aluguel/ }));
+  const dialog = within(screen.getByRole("dialog", { name: "Editar data" }));
+  const input = dialog.getByLabelText(/Data inicial da recorrência/);
+  expect(input).toHaveValue(original);
+  await user.clear(input);
+  await user.type(input, corrected);
+  await user.click(dialog.getByRole("button", { name: "Salvar data" }));
+  await screen.findByText("Aluguel", { selector: ".ledger-row-title strong" });
+  expect(screen.getByLabelText("Período")).toHaveValue(corrected.slice(0, 7));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
 it("mostra todos os cartões cadastrados, inclusive sem fatura ou vinculados a outro cartão", async () => {
   const ledger: Ledger = {
     instruments: [

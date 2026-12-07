@@ -53,8 +53,14 @@ export type Movement = {
   confirmedSeparate?: boolean;
   refundOf?: string;
   repeat?: { every: number; until?: string };
+  seriesId?: string;
+  originalSeriesDate?: string;
   scheduledOn?: string;
 };
+
+export function canEditMovementDate(row: Movement) {
+  return row.origin === "manual" && row.status !== "cancelled" && (!row.linkedTo || !!row.repeat);
+}
 export type LedgerBill = {
   id: string; cardId: string; due: string; total: number;
   payments?: { id: string; date: string; amount: number }[];
@@ -141,12 +147,15 @@ export function expandMovements(rows: Movement[], through: string) {
     const repeats: Movement[] = [];
     const { every, until } = row.repeat;
     const anchor = row.scheduledOn ?? row.date;
+    const original = row.originalSeriesDate ?? anchor;
     for (let n = every; n > 0 && n < 1_200; n += every) {
-      const month = addMonths(monthOf(anchor), n);
-      const date = dateInMonth(month, Number(anchor.slice(-2)));
-      if (date > through || (until && date > until)) break;
-      const id = `${row.id}:${date}`;
-      if (!present.has(id)) repeats.push({ ...row, id, date, status: "planned", repeat: undefined });
+      const date = dateInMonth(addMonths(monthOf(anchor), n), Number(anchor.slice(-2)));
+      const originalDate = dateInMonth(addMonths(monthOf(original), n), Number(original.slice(-2)));
+      if (date > through || (until && originalDate > until)) break;
+      // Decisions and bank links belong to the same occurrence after a date correction.
+      const id = `${row.id}:${originalDate}`;
+      if (!present.has(id)) repeats.push({ ...row, id, date, status: "planned", repeat: undefined,
+        scheduledOn: undefined, originalSeriesDate: undefined, seriesId: row.id });
     }
     return repeats;
   });

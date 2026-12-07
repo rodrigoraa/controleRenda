@@ -62,6 +62,28 @@ it("permite vincular ocorrência prevista ao débito efetivado sem repetir a sa�
   expect(data.months[0].closing).toBe(240_000);
 });
 
+it("corrige toda a recorrência e mantém a identidade e a confirmação das ocorrências", async () => {
+  const { id } = await user();
+  const today = "2027-02-10";
+  const root: Movement = { id: "rent", instrumentId: "cash", kind: "expense", description: "Aluguel",
+    origin: "manual", owner: "me", status: "posted", amount: 50_000, date: "2026-12-05",
+    repeat: { every: 1, until: "2027-02-05" } };
+  await repo.addInstrument(id, { id: "cash", kind: "account", name: "Conta", included: true, balance: 200_000 });
+  await repo.add(id, [root]);
+  await repo.decide(id, today, "rent:2027-01-05", { settledOn: "2027-01-07" });
+  await repo.reschedule(id, today, "rent:2027-02-05", "2027-01-31", root.date);
+  const ledger = await repo.read(id, today);
+  expect(ledger.movements).toMatchObject([
+    { id: root.id, date: "2027-01-31" },
+    { id: "rent:2027-01-05", date: "2027-01-07", scheduledOn: "2027-02-28", status: "posted", seriesId: root.id },
+    { id: "rent:2027-02-05", date: "2027-03-31", status: "planned", seriesId: root.id },
+  ]);
+  expect(ledger.movements).toHaveLength(3);
+  const march = calculateLedger(ledger, today).months.find((month) => month.month === "2027-03");
+  expect(march?.outflows).toBe(root.amount);
+  await expect(repo.reschedule(id, today, root.id, "2027-01-13", root.date)).rejects.toThrow("mudou");
+});
+
 it("exige confirmação explícita antes de somar a conta legada ao saldo conectado", async () => {
   const { id, email } = await user();
   await repo.setManualBalance(id, "legacy-account", 255_079, date);
@@ -175,6 +197,11 @@ it("isola a API v2 por conta autenticada e registra compra parcelada sem integra
     const response = await app.inject({ url: "/api/ledger", headers });
     const first = response.json().movements.find((row: Movement) => row.installment?.index === 1);
     expect(response.json().movements).toHaveLength(3);
+    const dateUrl = `/api/ledger/movements/${encodeURIComponent(first.id)}/date`;
+    const changed = await app.inject({ method: "PUT", url: dateUrl, headers,
+      payload: { date: "2026-12-03", expectedDate: date } });
+    expect(changed.statusCode, changed.body).toBe(204);
+    expect((await repo.read(id, date)).movements.map((row) => row.date)).toEqual(Array(3).fill("2026-12-03"));
     expect((await app.inject({ method: "PUT", url: `/api/ledger/movements/${encodeURIComponent(first.id)}/decision`, headers,
       payload: { owner: "me" } })).statusCode).toBe(204);
     expect((await repo.read(id, date)).movements.map((row) => row.owner)).toEqual(["me", "me", "me"]);

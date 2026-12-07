@@ -4,13 +4,13 @@ import { CalendarDays, CreditCard, House, List, Plus, Settings, Wallet } from "l
 import { apiRequest, type AuthUser } from "../lib/api";
 import { bankNames } from "../lib/bank-feed";
 import { dateLabel, money, monthLabel, parseMoney, shortDate } from "../lib/finance";
-import { calculateLedger, financialDate, type Instrument, type Ledger, type Movement } from "../lib/ledger";
+import { calculateLedger, canEditMovementDate, financialDate, type Instrument, type Ledger, type Movement } from "../lib/ledger";
 import type { Owner, State } from "../lib/types";
 import type { BudgetPersistence } from "../lib/persistence";
 import { parseBackup } from "../lib/validation";
 import { ThemeToggle } from "../ui/theme";
 import { AccountPanel } from "./AccountPanel";
-import { cashMovementType, cashMovementTypes, formatAmount, instrumentOptions, movementName, NewInstrument, NewMovement, peopleOptions, PurchaseSimulation, statusName, type Write } from "./LedgerForms";
+import { cashMovementType, cashMovementTypes, EditMovementDate, formatAmount, instrumentOptions, movementName, NewInstrument, NewMovement, peopleOptions, PurchaseSimulation, statusName, type Write } from "./LedgerForms";
 import "../ui/ledger.css";
 
 const tabs = [
@@ -294,9 +294,9 @@ function ProjectionChart({ overview, selected, choose }: { overview: Overview; s
 
 type Decide = (row: Movement, value: Record<string, unknown>) => Promise<void>;
 
-function MovementList({ rows, ledger, decide, disabled, today = financialDate(), readOnly, write }: {
+function MovementList({ rows, ledger, decide, disabled, today = financialDate(), readOnly, write, onEditDate }: {
   rows: Movement[]; ledger: Ledger; decide: Decide; disabled: boolean; today?: string; readOnly?: boolean;
-  write?: Write;
+  write?: Write; onEditDate?: (row: Movement) => void;
 }) {
   if (!rows.length) return <p>Nenhuma movimentação.</p>;
   const people = peopleOptions(ledger);
@@ -310,6 +310,11 @@ function MovementList({ rows, ledger, decide, disabled, today = financialDate(),
         cashMode && cardIds.has(row.instrumentId) && row.status !== "cancelled" ? "Na fatura" : row.bankStatusUnknown ? "Banco sem status" : statusName[row.status]
       }</small></span>
     </div>
+    {onEditDate && canEditMovementDate(row) && <div>
+      <Button type="button" variant="subtle" size="compact-sm" disabled={disabled}
+        aria-label={`Editar data de ${row.description} em ${dateLabel(row.date)}`}
+        onClick={() => onEditDate(row)}>Editar data</Button>
+    </div>}
     {!readOnly && row.notes && <details><summary>Observações</summary><p>{row.notes}</p></details>}
     {!readOnly && row.kind === "purchase" && row.status !== "cancelled" &&
       <OwnerPicker row={row} people={people} decide={decide} disabled={disabled} write={write} />}
@@ -489,6 +494,7 @@ function Review({ row, ledger, decide, disabled }: { row: Movement; ledger: Ledg
 
 function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger; decide: Decide; disabled: boolean; today: string; write: Write }) {
   const [period, setPeriod] = useState(today.slice(0, 7));
+  const [editing, setEditing] = useState<Movement | null>(null);
   const [person, setPerson] = useState("");
   const [instrument, setInstrument] = useState("");
   const [kind, setKind] = useState("");
@@ -518,8 +524,13 @@ function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger;
         data={[all, ...Object.entries(statusName).map(([value, label]) => ({ value, label }))]} />
     </div>
     <Checkbox className="ledger-review-toggle" label="Mostrar conciliações pendentes de qualquer período" checked={review} onChange={(event) => setReview(event.currentTarget.checked)} />
-    <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write} />
+    <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write}
+      onEditDate={(row) => setEditing(row.seriesId ? ledger.movements.find((item) => item.id === row.seriesId) ?? null : row)} />
     {rows.length > limit && <Button variant="light" onClick={() => setLimit(limit + 30)}>Ver mais movimentações</Button>}
+    {editing && <EditMovementDate row={editing} write={write} close={() => setEditing(null)} saved={(date) => {
+      setPeriod(date.slice(0, 7));
+      setLimit(30);
+    }} />}
   </section>;
 }
 

@@ -129,6 +129,13 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     await repo.add(user.id, rows);
     return reply.code(204).send();
   });
+  app.put("/api/ledger/movements/:id/date", async (request, reply) => {
+    const user = await requireAccount(request);
+    const key = z.object({ id }).parse(request.params).id;
+    const input = z.object({ date, expectedDate: date }).strict().parse(request.body);
+    await repo.reschedule(user.id, today(), key, input.date, input.expectedDate);
+    return reply.code(204).send();
+  });
   app.put("/api/ledger/movements/:id/decision", async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;

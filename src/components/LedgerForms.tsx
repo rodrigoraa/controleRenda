@@ -67,6 +67,23 @@ function positiveMoney(value: FormDataEntryValue | null) {
   return amount;
 }
 
+export function EditMovementDate({ row, write, close, saved }: {
+  row: Movement; write: Write; close: () => void; saved: (date: string) => void;
+}) {
+  const expectedDate = row.repeat ? row.scheduledOn ?? row.date : row.date;
+  return <FinancialForm title="Editar data" close={close} action="Salvar data" submit={async (form) => {
+    const date = String(form.get("date"));
+    await write(`/ledger/movements/${encodeURIComponent(row.id)}/date`, "PUT", { date, expectedDate });
+    saved(date);
+  }}>
+    <strong>{row.description}</strong>
+    <TextInput type="date" name="date" label={row.repeat ? "Data inicial da recorrência" : "Data do lançamento"}
+      defaultValue={expectedDate} min="2000-01-01" max="2099-12-31" required />
+    {row.repeat && <p>A alteração atualiza toda a série. As datas efetivas já confirmadas são preservadas.</p>}
+    {row.installment && row.group && <p>A data da compra será atualizada em todas as parcelas cadastradas manualmente.</p>}
+  </FinancialForm>;
+}
+
 export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: Write; close: () => void }) {
   const cashMode = ledger.pendingCardPurchases !== undefined;
   const [id] = useState(() => crypto.randomUUID());

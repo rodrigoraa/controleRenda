@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { addDays, addMonths, dateInMonth, monthOf } from "../src/lib/finance";
 import { legacyAccount, legacyCard, legacyLedger } from "../src/lib/ledger-legacy";
-import { expandMovements, financialDate, firstDue, type Instrument, type Ledger, type LedgerBill, type Movement, type MovementKind } from "../src/lib/ledger";
+import { canEditMovementDate, expandMovements, financialDate, firstDue, type Instrument, type Ledger, type LedgerBill, type Movement, type MovementKind } from "../src/lib/ledger";
 import type { Owner, Person } from "../src/lib/types";
 import { addPersonToBudget } from "../src/lib/people";
 import { ConflictError, NotFoundError, PostgresRepository } from "./repository";
@@ -18,6 +18,7 @@ export type LedgerDecision = {
   cardId?: string;
   billId?: string;
   settledOn?: string;
+  rescheduledOn?: string;
   recordedAt?: string;
   peerId?: string;
   refundOf?: string;
@@ -151,11 +152,19 @@ export class LedgerRepository {
         mapped.push(item);
     }
     const replacements = new Map(mapped.flatMap((item) => item.replacementId ? [[item.id, item.replacementId] as const] : []));
-    const allManual = [...legacy.movements, ...rows.filter((row) => row.origin !== "bank")].map((row) => ({
-      ...row, instrumentId: replacements.get(row.instrumentId) ?? row.instrumentId,
-      ...(row.cardId && { cardId: replacements.get(row.cardId) ?? row.cardId }),
-      ...(row.toInstrumentId && { toInstrumentId: replacements.get(row.toInstrumentId) ?? row.toInstrumentId }),
-    }));
+    const allManual = [...legacy.movements, ...rows.filter((row) => row.origin !== "bank")].map((row): Movement => {
+      const rescheduledOn = annotations.get(row.id)?.rescheduledOn;
+      return {
+        ...row, instrumentId: replacements.get(row.instrumentId) ?? row.instrumentId,
+        ...(row.cardId && { cardId: replacements.get(row.cardId) ?? row.cardId }),
+        ...(row.toInstrumentId && { toInstrumentId: replacements.get(row.toInstrumentId) ?? row.toInstrumentId }),
+        ...(rescheduledOn && {
+          date: rescheduledOn,
+          status: row.status === "posted" && rescheduledOn > today ? "planned" : row.status,
+          ...(row.repeat && { originalSeriesDate: row.date }),
+        }),
+      };
+    });
     const manual = expandMovements(allManual,
       dateInMonth(addMonths(monthOf(today), 11), 31));
     const explicitlyLinked = new Map(manual.flatMap((row) => row.origin === "legacy" && row.candidates?.[0]
@@ -217,7 +226,7 @@ export class LedgerRepository {
     })].map((row): Movement => {
       const decision = annotations.get(row.id);
       if (!decision) return row;
-      const { separate, linkedTo: _linkedTo, cancelled, settledOn, peerId: _peerId, ...fields } = decision;
+      const { separate, linkedTo: _linkedTo, cancelled, settledOn, rescheduledOn: _rescheduledOn, peerId: _peerId, ...fields } = decision;
       return { ...row, ...fields, ...(separate && { confirmedSeparate: true }),
         ...(fields.due && { estimatedDue: false, billId: fields.billId,
           review: row.installment && !row.group ? "installment" : row.kind === "refund" && !fields.refundOf ? "refund" : undefined }),
@@ -494,6 +503,33 @@ export class LedgerRepository {
             (row.owner.startsWith("person_") && !legacy.state.people?.some((person) => person.id === row.owner)))
           throw new NotFoundError("Conta, cartão ou pessoa indisponível.");
         await this.writeMovement(client, budget, row);
+      }
+    });
+  }
+
+  async reschedule(userId: string, today: string, id: string, date: string, expectedDate: string) {
+    return this.transaction(userId, async (client, budget) => {
+      const ledger = await this.readFrom(client, userId, today);
+      const selected = ledger.movements.find((item) => item.id === id);
+      const row = selected?.seriesId ? ledger.movements.find((item) => item.id === selected.seriesId) : selected;
+      if (!selected || !row || !canEditMovementDate(selected) || !canEditMovementDate(row))
+        throw new NotFoundError("Movimentação manual indisponível para edição.");
+      const currentDate = row.repeat ? row.scheduledOn ?? row.date : row.date;
+      if (expectedDate !== currentDate) throw new ConflictError("A data mudou. Atualize os dados e tente novamente.");
+      if (date === currentDate) return;
+      const targets = row.installment && row.group ? ledger.movements.filter((item) =>
+        item.origin === "manual" && item.installment && item.group === row.group && item.instrumentId === row.instrumentId) : [row];
+      if (targets.some((item) => item.kind === "purchase" && item.due && date > item.due))
+        throw new ConflictError("A data da compra precisa ser anterior ou igual ao vencimento da primeira fatura.");
+      if (!row.repeat && targets.some((item) => item.scheduledOn) && date > today)
+        throw new ConflictError("A data efetiva de um lançamento confirmado não pode ser futura.");
+      for (const target of targets) {
+        const patch = target.scheduledOn && !target.repeat ? { settledOn: date } : { rescheduledOn: date };
+        await client.query(
+          `INSERT INTO ledger_decisions(budget_id,movement_id,decision) VALUES($1,$2,$3)
+           ON CONFLICT (budget_id,movement_id) DO UPDATE SET decision=ledger_decisions.decision || EXCLUDED.decision`,
+          [budget, target.id, JSON.stringify(patch)],
+        );
       }
     });
   }
