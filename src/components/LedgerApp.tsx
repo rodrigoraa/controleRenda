@@ -10,7 +10,7 @@ import type { BudgetPersistence } from "../lib/persistence";
 import { parseBackup } from "../lib/validation";
 import { ThemeToggle } from "../ui/theme";
 import { AccountPanel } from "./AccountPanel";
-import { formatAmount, instrumentOptions, movementName, NewInstrument, NewMovement, peopleOptions, PurchaseSimulation, statusName, type Write } from "./LedgerForms";
+import { cashMovementType, cashMovementTypes, formatAmount, instrumentOptions, movementName, NewInstrument, NewMovement, peopleOptions, PurchaseSimulation, statusName, type Write } from "./LedgerForms";
 import "../ui/ledger.css";
 
 const tabs = [
@@ -86,6 +86,7 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
     setNotice("");
   };
   const projected = overview?.months[monthIndex] ?? overview?.months[0];
+  const cashMode = ledger?.pendingCardPurchases !== undefined;
   const nav = <nav aria-label="Áreas principais" className="ledger-nav">
     {tabs.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={page === id ? "page" : undefined} onClick={() => go(id)}>
       <Icon size={18} aria-hidden="true" /><span>{label}</span>
@@ -147,23 +148,27 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           <section className="ledger-month-summary" aria-labelledby="ledger-month-summary">
             <h2 id="ledger-month-summary">Neste mês</h2>
             <div className="ledger-metrics">
-              <Metric label="Meus gastos no mês" amount={overview.personal} subtitle={`Total ${money(overview.spent)}`}>
+              {cashMode ? <Metric label="Despesas pagas no mês" amount={overview.cashMonth.expenses}>
+                <MovementList rows={overview.cashMonth.expenseRows} ledger={ledger} decide={decide} disabled={saving} readOnly />
+              </Metric> : <Metric label="Meus gastos no mês" amount={overview.personal} subtitle={`Total ${money(overview.spent)}`}>
                 <p>A identificar {money(overview.unassigned)}</p>
                 <ul className="ledger-simple-list">{overview.spending.filter((row) => row.owner === "me").map((row) => <li key={row.id}>{row.description}<strong>{money(row.amount)}</strong></li>)}</ul>
-              </Metric>
+              </Metric>}
               <Metric label="A pagar neste mês" amount={overview.months[0].incomplete ? null : overview.months[0].outflows}>
                 {overview.months[0].incomplete && <p>Compromissos fora da revisão · {money(overview.months[0].outflows)}</p>}
                 <ProjectionItems month={overview.months[0]} outgoing />
                 <button className="ledger-link" type="button" onClick={() => go("cards")}>Ver faturas e responsáveis</button>
               </Metric>
-              <Metric label="A receber de outras pessoas" amount={overview.receivable}>
+              {cashMode ? <Metric label="Receitas recebidas no mês" amount={overview.cashMonth.income}>
+                <MovementList rows={overview.cashMonth.incomeRows} ledger={ledger} decide={decide} disabled={saving} readOnly />
+              </Metric> : <Metric label="A receber de outras pessoas" amount={overview.receivable}>
                 {overview.receivables.length === 0 && <p>Nenhum repasse a receber.</p>}
                 {overview.receivables.map((row) => <details key={row.person}>
                   <summary>{peopleOptions(ledger).find((person) => person.value === row.person)?.label} · {money(row.outstanding)}</summary>
                   <p>Compras após estornos {money(row.owed)} · Repasses recebidos {money(row.received)}</p>
                   <MovementList rows={row.items} ledger={ledger} decide={decide} disabled={saving} readOnly />
                 </details>)}
-              </Metric>
+              </Metric>}
               <Metric label="Saldo previsto no fim do mês" amount={overview.months[0].closing}>
                 <ProjectionItems month={overview.months[0]} />
               </Metric>
@@ -200,7 +205,7 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
             <NativeSelect label="Horizonte da projeção" value={horizon} onChange={(event) => {
               setMonthIndex(0); setHorizon(Number(event.currentTarget.value) as 3 | 6 | 12);
             }} data={[{ value: "3", label: "3 meses" }, { value: "6", label: "6 meses" }, { value: "12", label: "12 meses" }]} />
-            <Checkbox label="Incluir repasses programados" checked={withRepayments} onChange={(event) => setWithRepayments(event.currentTarget.checked)} />
+            {!cashMode && <Checkbox label="Incluir repasses programados" checked={withRepayments} onChange={(event) => setWithRepayments(event.currentTarget.checked)} />}
           </div>
           <ProjectionChart overview={overview} selected={monthIndex} choose={setMonthIndex} />
           <section className="ledger-panel">
@@ -295,11 +300,15 @@ function MovementList({ rows, ledger, decide, disabled, today = financialDate(),
 }) {
   if (!rows.length) return <p>Nenhuma movimentação.</p>;
   const people = peopleOptions(ledger);
+  const cashMode = ledger.pendingCardPurchases !== undefined;
+  const cardIds = new Set(ledger.instruments.filter((item) => item.kind === "card").map((item) => item.id));
   return <ul className="ledger-movements">{rows.map((row) => <li key={row.id}>
     <div className="ledger-row-title">
       <span><strong>{row.description}</strong><small>{dateLabel(row.date)} · {ledger.instruments.find((item) => item.id === row.instrumentId)?.name}
         {row.installment ? ` · Parcela ${row.installment.index}/${row.installment.count}` : ""}</small></span>
-      <span><strong>{money(row.amount)}</strong><small>{movementName[row.kind]} · {row.bankStatusUnknown ? "Banco sem status" : statusName[row.status]}</small></span>
+      <span><strong>{money(row.amount)}</strong><small>{movementName[cashMode ? cashMovementType(row) : row.kind]} · {
+        cashMode && cardIds.has(row.instrumentId) && row.status !== "cancelled" ? "Na fatura" : row.bankStatusUnknown ? "Banco sem status" : statusName[row.status]
+      }</small></span>
     </div>
     {!readOnly && row.notes && <details><summary>Observações</summary><p>{row.notes}</p></details>}
     {!readOnly && row.kind === "purchase" && row.status !== "cancelled" &&
@@ -488,10 +497,12 @@ function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger;
   const [review, setReview] = useState(false);
   const [limit, setLimit] = useState(30);
   const all = { value: "", label: "Todos" };
+  const cashMode = ledger.pendingCardPurchases !== undefined;
   const rows = ledger.movements.filter((row) => !row.linkedTo &&
     (review ? !!row.review && row.status !== "cancelled" : !period || row.date.startsWith(period)) &&
     (!person || row.owner === person) && (!instrument || row.instrumentId === instrument || row.toInstrumentId === instrument) &&
-    (!kind || row.kind === kind) && (!category || row.category === category) && (!status || row.status === status))
+    (!kind || (cashMode ? cashMovementType(row) : row.kind) === kind) &&
+    (!category || row.category === category) && (!status || row.status === status))
     .sort((a, b) => b.date.localeCompare(a.date));
   const categories = [...new Set(ledger.movements.flatMap((row) => row.category ? [row.category] : []))].sort();
   return <section className="ledger-panel">
@@ -501,7 +512,7 @@ function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger;
       <NativeSelect label="Pessoa" value={person} onChange={(event) => setPerson(event.currentTarget.value)} data={[all, ...peopleOptions(ledger)]} />
       <NativeSelect label="Conta ou cartão" value={instrument} onChange={(event) => setInstrument(event.currentTarget.value)} data={[all, ...instrumentOptions(ledger.instruments)]} />
       <NativeSelect label="Tipo" value={kind} onChange={(event) => setKind(event.currentTarget.value)}
-        data={[all, ...Object.entries(movementName).map(([value, label]) => ({ value, label }))]} />
+        data={[all, ...(cashMode ? cashMovementTypes : Object.entries(movementName).map(([value, label]) => ({ value, label })))]} />
       <NativeSelect label="Categoria" value={category} onChange={(event) => setCategory(event.currentTarget.value)} data={[all, ...categories]} />
       <NativeSelect label="Status" value={status} onChange={(event) => setStatus(event.currentTarget.value)}
         data={[all, ...Object.entries(statusName).map(([value, label]) => ({ value, label }))]} />

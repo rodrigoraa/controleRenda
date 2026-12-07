@@ -32,6 +32,22 @@ describe("controle unificado", () => {
     expect(read(tx, { ...payment, amount: 60_000 }).bills[0].outstanding).toBe(0);
   });
 
+  it("no modo de revisão conta a despesa só quando o pagamento sai da conta", () => {
+    const futureDue = "2027-01-10";
+    const tx = purchase({ instrumentId: "card", owner: "me", due: futureDue });
+    const income = purchase({ id: "salary", kind: "income", amount: 25_000, owner: "me" });
+    const ledger = { ...base, pendingCardPurchases: [], movements: [tx, income] };
+    const before = calculateLedger(ledger, today, 3);
+    expect(before.cashMonth).toMatchObject({ income: 25_000, expenses: 0 });
+    expect(before.months[1].outflows).toBe(60_000);
+
+    const payment = purchase({ id: "pay", kind: "bill-payment", cardId: "card", due: futureDue, amount: 60_000 });
+    const after = calculateLedger({ ...ledger, movements: [...ledger.movements, payment] }, today, 3);
+    expect(after.cashMonth).toMatchObject({ income: 25_000, expenses: 60_000 });
+    expect(after.available).toBe(265_000);
+    expect(after.months[1].outflows).toBe(0);
+  });
+
   it("preserva centavos, atualiza o dono do grupo e deduz repasses parciais e integrais", () => {
     expect(splitCents(90_001, 3)).toEqual([30_001, 30_000, 30_000]);
     const group = splitCents(90_001, 3).map((amount, index) => purchase({

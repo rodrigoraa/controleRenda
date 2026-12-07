@@ -86,3 +86,5 @@ A migration 012 permite ativar esse modo para um usuário. Após atualizar o apl
 O corte é registrado no momento da limpeza. Compras anteriores ficam fora. Uma compra do dia da limpeza entra se o banco fornecer um horário posterior ao corte. Compras recebidas apenas com a data começam no dia seguinte.
 
 Em **Cartões**, os totais informados ficam disponíveis para consulta. Em **Início**, uma compra nova aparece em **Compras pendentes dos cartões**. Use **Registrar no orçamento** para criar um lançamento manual ou **Ignorar** para retirá-la da fila. A revisão confere o valor atual e uma segunda confirmação da mesma compra preserva o lançamento já criado. Faturas e pendências de consulta ficam fora dos cálculos do orçamento.
+
+Nesse modo, o cadastro oferece **Receita** e **Despesa**. Uma compra aprovada no cartão entra como previsão da fatura. Ao pagar, cadastre uma **Despesa** com a forma **Pagamento de fatura** e informe o cartão e o vencimento. Isso registra a saída efetiva e reduz o compromisso previsto da mesma fatura. Os indicadores de receitas e despesas do mês usam as entradas e saídas efetivas das contas selecionadas.

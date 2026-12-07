@@ -9,6 +9,14 @@ export const movementName: Record<MovementKind, string> = {
   purchase: "Compra", income: "Receita", expense: "Despesa", transfer: "Transferência própria",
   "bill-payment": "Pagamento de fatura", reimbursement: "Repasse", refund: "Estorno", unclassified: "A classificar",
 };
+export const cashMovementTypes = [
+  { value: "income", label: "Receita" }, { value: "expense", label: "Despesa" },
+];
+
+export function cashMovementType(row: Movement) {
+  return (row.direction ?? (["income", "refund", "reimbursement"].includes(row.kind) ? 1 : -1)) > 0
+    ? "income" : "expense";
+}
 export const statusName: Record<Movement["status"], string> = {
   planned: "Previsto", pending: "Pendente", posted: "Efetivado", cancelled: "Cancelado",
 };
@@ -60,9 +68,10 @@ function positiveMoney(value: FormDataEntryValue | null) {
 }
 
 export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: Write; close: () => void }) {
+  const cashMode = ledger.pendingCardPurchases !== undefined;
   const [id] = useState(() => crypto.randomUUID());
-  const [kind, setKind] = useState<MovementKind>("purchase");
-  const [method, setMethod] = useState<NonNullable<Movement["paymentMethod"]>>("debit");
+  const [type, setType] = useState<MovementKind>(cashMode ? "expense" : "purchase");
+  const [method, setMethod] = useState<NonNullable<Movement["paymentMethod"]> | "bill-payment">("debit");
   const [selected, setSelected] = useState("");
   const [person, setPerson] = useState<Owner>("me");
   const [newPerson, setNewPerson] = useState("");
@@ -70,6 +79,9 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
   const [personError, setPersonError] = useState("");
   const [repeat, setRepeat] = useState(false);
   const date = financialDate();
+  const kind = cashMode && type === "expense" && method !== "debit"
+    ? method === "bill-payment" ? "bill-payment" : "purchase"
+    : type;
   const purchase = kind === "purchase";
   const credit = purchase && method === "credit";
   const repayment = kind === "reimbursement";
@@ -100,7 +112,7 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       amount: positiveMoney(form.get("amount")),
       date: values.date,
       owner: purchase || repayment ? person : "me",
-      ...(purchase && { paymentMethod: method }),
+      ...(purchase && method !== "bill-payment" && { paymentMethod: method }),
       ...(payment && { cardId: values.cardId }),
       ...(transfer && { toInstrumentId: values.toInstrumentId }),
       ...(values.due && { due: values.due }),
@@ -113,24 +125,26 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       }),
     });
   }}>
-    <NativeSelect label="Tipo de lançamento" value={kind} onChange={(event) => {
+    <NativeSelect label="Tipo de lançamento" value={type} onChange={(event) => {
       const next = event.currentTarget.value as MovementKind;
-      setKind(next);
+      setType(next);
       if (next === "reimbursement") setPerson("mother");
-    }} data={Object.entries(movementName).filter(([value]) => !["refund", "unclassified"].includes(value))
+    }} data={cashMode ? cashMovementTypes : Object.entries(movementName).filter(([value]) => !["refund", "unclassified"].includes(value))
       .map(([value, label]) => ({ value, label }))} />
     <TextInput label="Descrição" name="description" required maxLength={160} autoFocus />
     <TextInput label="Valor (R$)" name="amount" inputMode="decimal" placeholder="0,00" required />
-    {purchase && <NativeSelect label="Forma de pagamento" value={method}
+    {(cashMode ? type === "expense" : purchase) && <NativeSelect label="Forma de pagamento" value={method}
       onChange={(event) => setMethod(event.currentTarget.value as typeof method)}
-      data={[{ value: "debit", label: "Débito" }, { value: "pix", label: "Pix" },
+      data={cashMode ? [{ value: "debit", label: "À vista" }, { value: "credit", label: "Compra no crédito" },
+        { value: "bill-payment", label: "Pagamento de fatura" }]
+      : [{ value: "debit", label: "Débito" }, { value: "pix", label: "Pix" },
         { value: "cash", label: "Dinheiro" }, { value: "credit", label: "Crédito" }]} />}
     <NativeSelect label={credit ? "Cartão" : "Conta"} value={source?.id ?? ""} onChange={(event) => setSelected(event.currentTarget.value)}
       data={sources.length ? instrumentOptions(sources) : [{ value: "", label: "Cadastre em Configurações" }]} required />
     {transfer && <NativeSelect name="toInstrumentId" label="Conta de destino" required
       data={[{ value: "", label: "Escolher" }, ...instrumentOptions(accounts.filter((item) => item.id !== source?.id))]} />}
     {payment && <NativeSelect name="cardId" label="Cartão da fatura" required data={instrumentOptions(cards)} />}
-    {(purchase || repayment) && <>
+    {!cashMode && (purchase || repayment) && <>
       <NativeSelect label={repayment ? "Pessoa" : "Responsável"} value={person} onChange={(event) => setPerson(event.currentTarget.value as Owner)}
         data={peopleOptions(ledger).filter((item) => !repayment || !["unknown", "me"].includes(item.value))} />
       {addingPerson ? <div className="ledger-inline">

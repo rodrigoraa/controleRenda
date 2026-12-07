@@ -275,6 +275,11 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
     monthOf(row.date) === month && (row.status === "posted" ||
       (row.status === "pending" && instruments.get(row.instrumentId)?.kind === "card")));
   const spendingAmount = (row: Movement) => row.kind === "refund" ? -row.amount : row.amount;
+  const cashEntries = ledger.pendingCardPurchases === undefined ? [] : rows
+    .filter((row) => row.status === "posted" && row.date <= today && monthOf(row.date) === month)
+    .map((row) => ({ row, amount: sum(selected, (account) => cashEffect(row, account.id)) }));
+  const cashIncome = cashEntries.filter((entry) => entry.amount > 0);
+  const cashExpenses = cashEntries.filter((entry) => entry.amount < 0);
   return { available, accounts, bills, billsAwaitingReview, months, receivables, selectionRequired,
     pendingOwner: rows.filter((row) => row.kind === "purchase" && row.owner === "unknown" && row.status !== "planned"),
     spent: sum(spending, spendingAmount),
@@ -282,5 +287,7 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
     unassigned: sum(spending.filter((row) => row.owner === "unknown"), spendingAmount),
     receivable: sum(receivables, (item) => item.outstanding),
     spending,
+    cashMonth: { income: sum(cashIncome, (entry) => entry.amount), expenses: sum(cashExpenses, (entry) => -entry.amount),
+      incomeRows: cashIncome.map(({ row }) => row), expenseRows: cashExpenses.map(({ row }) => row) },
   };
 }

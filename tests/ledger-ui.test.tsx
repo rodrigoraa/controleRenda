@@ -29,13 +29,47 @@ it("separa a fatura do banco e registra a compra pendente somente sob escolha do
   render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
   const user = userEvent.setup();
   const register = await screen.findByRole("button", { name: "Registrar no orçamento" });
-  expect(screen.getByText("Meus gastos no mês").closest("summary")).toHaveTextContent("R$ 0,00");
+  expect(screen.getByText("Despesas pagas no mês").closest("summary")).toHaveTextContent("R$ 0,00");
   await user.click(register);
   await screen.findByText("Nenhuma compra pendente.");
-  expect(screen.getByText("Meus gastos no mês").closest("summary")).toHaveTextContent("R$ 34,50");
+  expect(screen.getByText("Despesas pagas no mês").closest("summary")).toHaveTextContent("R$ 0,00");
   await user.click(screen.getByRole("button", { name: "Cartões" }));
   expect(screen.getByText(/Total informado pelo banco/)).toHaveTextContent("R$ 1.250,00");
   expect(screen.getByText(/Lançamentos do orçamento/)).toHaveTextContent("R$ 34,50");
+});
+
+it("mostra só Receita e Despesa e vincula o pagamento à fatura na ficha de despesa", async () => {
+  const ledger: Ledger = {
+    instruments: [
+      { id: "cash", kind: "account", name: "Conta", included: true, balance: 30_000 },
+      { id: "gold", kind: "card", name: "Gold", included: true },
+    ],
+    bills: [], movements: [], pendingCardPurchases: [],
+  };
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      expect(path).toBe("/api/ledger/movements");
+      expect(JSON.parse(String(init.body))).toMatchObject({ kind: "bill-payment", instrumentId: "cash", cardId: "gold",
+        amount: 10_000, due: localDate() });
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(ledger);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Novo lançamento" }));
+  const form = within(screen.getByRole("dialog"));
+  const type = form.getByLabelText("Tipo de lançamento");
+  expect(within(type).getAllByRole("option").map((item) => item.textContent)).toEqual(["Receita", "Despesa"]);
+  await user.selectOptions(type, "expense");
+  await user.selectOptions(form.getByLabelText("Forma de pagamento"), "bill-payment");
+  await user.type(form.getByRole("textbox", { name: /Descrição/ }), "Pagamento Gold");
+  await user.type(form.getByRole("textbox", { name: /Valor/ }), "100,00");
+  const due = form.getByLabelText(/Vencimento da fatura/);
+  await user.type(due, localDate());
+  await user.click(form.getByRole("button", { name: "Salvar lançamento" }));
+  await screen.findByText("Alteração salva.");
 });
 
 it("destaca o saldo selecionado e recolhe os detalhes e a projeção no Início", async () => {
