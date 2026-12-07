@@ -62,6 +62,7 @@ export type LedgerBill = {
 };
 export type Ledger = {
   instruments: Instrument[]; movements: Movement[]; bills: LedgerBill[]; people?: Person[];
+  pendingCardPurchases?: Movement[];
   bankSync?: { enabled: boolean; checkedAt: string | null; sources: Pick<BankResult, "institution" | "status" | "providerUpdatedAt">[] };
 };
 
@@ -166,7 +167,7 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
   const invoiceRows = new Map<string, { id: string; cardId: string; due: string; reported?: number;
     payments?: LedgerBill["payments"]; remainingReview?: LedgerBill["remainingReview"]; rows: Movement[] }>();
   const reportedByDue = new Map<string, string[]>();
-  for (const bill of ledger.bills) {
+  for (const bill of ledger.pendingCardPurchases === undefined ? ledger.bills : []) {
     invoiceRows.set(bill.id, { id: bill.id, cardId: bill.cardId, due: bill.due, reported: bill.total, payments: bill.payments,
       remainingReview: bill.remainingReview, rows: [] });
     const key = `${bill.cardId}:${bill.due}`;

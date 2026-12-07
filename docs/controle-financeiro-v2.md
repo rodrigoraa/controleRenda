@@ -78,3 +78,11 @@ A validação desta branch usa dados sintéticos locais. A comparação de um du
 Use `scripts/reset-manual-finances.sql` para manter apenas as contas, cartões, faturas e movimentações importados. A operação apaga os lançamentos manuais e legados do e-mail informado, inclusive recorrências, repasses, pagamentos, saldos manuais e fila legada. Usuários, pessoas cadastradas, conexões, preferências das contas conectadas e identificadores bancários de revisão são preservados.
 
 Faça um backup completo antes de aplicar. Passe `-v "account_email=$CONTA"` ao `psql` com `-X` e o arquivo na entrada padrão. Por padrão, o script mostra os quantitativos e termina com rollback. Acrescente `-v apply=on` para aplicar a exclusão. O script exige exatamente um orçamento e executa a limpeza em uma transação. O backup anterior pode recuperar os dados excluídos.
+
+### Começar do zero com revisão de compras dos cartões
+
+A migration 012 permite ativar esse modo para um usuário. Após atualizar o aplicativo, acrescente `-v cards_only=on` à prévia. Com `-v apply=on`, o script também apaga as movimentações importadas e preserva os cartões conectados, as faturas informadas e a configuração do MeuPluggy. As contas bancárias deixam de entrar no orçamento. O usuário pode cadastrar uma conta manual para receitas, despesas e pagamentos.
+
+O corte é registrado no momento da limpeza. Compras anteriores ficam fora. Uma compra do dia da limpeza entra se o banco fornecer um horário posterior ao corte. Compras recebidas apenas com a data começam no dia seguinte.
+
+Em **Cartões**, os totais informados ficam disponíveis para consulta. Em **Início**, uma compra nova aparece em **Compras pendentes dos cartões**. Use **Registrar no orçamento** para criar um lançamento manual ou **Ignorar** para retirá-la da fila. A revisão confere o valor atual e uma segunda confirmação da mesma compra preserva o lançamento já criado. Faturas e pendências de consulta ficam fora dos cálculos do orçamento.

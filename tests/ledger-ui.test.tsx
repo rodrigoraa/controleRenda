@@ -2,10 +2,41 @@ import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { render, screen, within } from "./render";
 import { LedgerApp } from "../src/components/LedgerApp";
-import { localDate } from "../src/lib/finance";
+import { addMonths, localDate, monthOf } from "../src/lib/finance";
 import type { Ledger } from "../src/lib/ledger";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("separa a fatura do banco e registra a compra pendente somente sob escolha do usuário", async () => {
+  const due = `${addMonths(monthOf(localDate()), 1)}-10`;
+  const ledger: Ledger = {
+    instruments: [{ id: "gold", kind: "card", name: "Gold", included: true, institution: "nubank" }],
+    bills: [{ id: "reported", cardId: "gold", due, total: 125_000 }],
+    movements: [],
+    pendingCardPurchases: [{ id: "pending", instrumentId: "gold", description: "Compra do cartão", kind: "purchase",
+      status: "posted", owner: "unknown", amount: 3_450, date: localDate(), due }],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      expect(path).toBe("/api/ledger/card-purchases/pending/review");
+      expect(JSON.parse(String(init.body))).toEqual({ action: "register", amount: 3_450, due });
+      ledger.movements = [{ ...ledger.pendingCardPurchases![0], origin: "manual", owner: "me" }];
+      ledger.pendingCardPurchases = [];
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(ledger);
+  }));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  const register = await screen.findByRole("button", { name: "Registrar no orçamento" });
+  expect(screen.getByText("Meus gastos no mês").closest("summary")).toHaveTextContent("R$ 0,00");
+  await user.click(register);
+  await screen.findByText("Nenhuma compra pendente.");
+  expect(screen.getByText("Meus gastos no mês").closest("summary")).toHaveTextContent("R$ 34,50");
+  await user.click(screen.getByRole("button", { name: "Cartões" }));
+  expect(screen.getByText(/Total informado pelo banco/)).toHaveTextContent("R$ 1.250,00");
+  expect(screen.getByText(/Lançamentos do orçamento/)).toHaveTextContent("R$ 34,50");
+});
 
 it("destaca o saldo selecionado e recolhe os detalhes e a projeção no Início", async () => {
   const ledger: Ledger = {

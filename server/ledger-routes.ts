@@ -37,6 +37,17 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     const user = await requireAccount(request);
     return { ...await repo.read(user.id, today()), bankSync: syncStatus(user.email) };
   });
+  app.put("/api/ledger/card-purchases/:id/review", async (request, reply) => {
+    const user = await requireAccount(request);
+    const key = z.object({ id }).parse(request.params).id;
+    const input = z.discriminatedUnion("action", [
+      z.object({ action: z.literal("ignore") }).strict(),
+      z.object({ action: z.literal("register"), amount, due: date.optional() }).strict(),
+    ]).parse(request.body);
+    if (input.action === "ignore") await repo.reviewCardPurchase(user.id, key, "ignore", today());
+    else await repo.reviewCardPurchase(user.id, key, "register", today(), input.amount, input.due);
+    return reply.code(204).send();
+  });
   app.put("/api/ledger/bills/:id/remaining", async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;

@@ -1,12 +1,13 @@
 import type pg from "pg";
 import { addDays, addMonths, dateInMonth, monthOf } from "../src/lib/finance";
 import { legacyAccount, legacyCard, legacyLedger } from "../src/lib/ledger-legacy";
-import { expandMovements, financialDate, type Instrument, type Ledger, type LedgerBill, type Movement, type MovementKind } from "../src/lib/ledger";
+import { expandMovements, financialDate, firstDue, type Instrument, type Ledger, type LedgerBill, type Movement, type MovementKind } from "../src/lib/ledger";
 import type { Owner, Person } from "../src/lib/types";
 import { addPersonToBudget } from "../src/lib/people";
 import { ConflictError, NotFoundError, PostgresRepository } from "./repository";
 
 export type LedgerDecision = {
+  cardPurchaseIgnored?: boolean;
   owner?: Owner;
   kind?: MovementKind;
   linkedTo?: string;
@@ -21,6 +22,12 @@ export type LedgerDecision = {
   peerId?: string;
   refundOf?: string;
 };
+
+function isNewCardPurchase(row: Movement, cutoff: Date) {
+  const cutoffDate = financialDate(cutoff);
+  return row.kind === "purchase" && (row.date > cutoffDate || row.date === cutoffDate &&
+    !!row.occurredAt && !row.occurredAt.endsWith("T00:00:00.000Z") && Date.parse(row.occurredAt) > cutoff.getTime());
+}
 
 function bankCandidate(actual: Movement, expected: Movement) {
   if (actual.origin !== "bank" || expected.origin === "bank" || expected.status === "cancelled") return false;
@@ -79,6 +86,8 @@ export class LedgerRepository {
     const { state } = await this.budgets.readBudget(userId, client);
     const legacy = legacyLedger(state, today);
     const scope = "budget_id=(SELECT id FROM budgets WHERE user_id=$1)";
+    const mode = await client.query<{ card_review_from: Date | null }>("SELECT card_review_from FROM budgets WHERE user_id=$1", [userId]);
+    const cardReview = mode.rows[0].card_review_from !== null;
     const instruments = await client.query(
       `SELECT * FROM ledger_instruments WHERE ${scope} ORDER BY id`, [userId],
     );
@@ -151,7 +160,13 @@ export class LedgerRepository {
       dateInMonth(addMonths(monthOf(today), 11), 31));
     const explicitlyLinked = new Map(manual.flatMap((row) => row.origin === "legacy" && row.candidates?.[0]
       ? [[row.candidates[0], row.id] as const] : []));
-    const bank = rows.filter((row) => row.origin === "bank" && !dismissed.has(row.id));
+    const bank = cardReview ? [] : rows.filter((row) => row.origin === "bank" && !dismissed.has(row.id));
+    const manualsById = new Set(rows.filter((row) => row.origin === "manual").map((row) => row.id));
+    const pendingCardPurchases = cardReview ? rows.filter((row) =>
+      row.origin === "bank" && row.kind === "purchase" && row.status !== "cancelled" &&
+      !annotations.get(row.id)?.cardPurchaseIgnored && !manualsById.has(`manual:bank:${row.id}`),
+    ).map(({ description, id, instrumentId, date, amount, due, installment, status, kind, owner }): Movement =>
+      ({ description, id, instrumentId, date, amount, due, installment, status, kind, owner })) : undefined;
     const instrumentsById = new Map(mapped.map((item) => [item.id, item]));
     const transfers = new Map<string, Movement[]>();
     for (const row of bank) {
@@ -219,7 +234,7 @@ export class LedgerRepository {
       } }),
     })),
       movements: movements.map((row) => row.refundOf ? { ...row, owner: owners.get(row.refundOf) ?? "unknown" } : row),
-      people: legacy.people };
+      people: legacy.people, ...(pendingCardPurchases !== undefined && { pendingCardPurchases }) };
   }
 
   private async writeInstrument(client: pg.PoolClient, budget: string, item: Instrument) {
@@ -272,33 +287,37 @@ export class LedgerRepository {
     const account = await this.budgets.findAccount(email);
     if (!account) return;
     await this.transaction(account.id, async (client, budget) => {
+      const mode = await client.query<{ card_review_from: Date | null }>("SELECT card_review_from FROM budgets WHERE id=$1", [budget]);
+      const cutoff = mode.rows[0].card_review_from;
+      const instruments = cutoff ? ledger.instruments.filter((item) => item.kind === "card") : ledger.instruments;
+      const liveIds = new Set(instruments.map((item) => item.id));
+      const observedMovements = cutoff ? ledger.movements.filter((row) => liveIds.has(row.instrumentId) && isNewCardPurchase(row, cutoff)) : ledger.movements;
       for (const institution of unavailable) {
         await client.query("UPDATE ledger_instruments SET sync='unavailable' WHERE budget_id=$1 AND institution=$2", [budget, institution]);
       }
       const currentInstruments = await client.query<{ id: string; institution: Instrument["institution"] }>(
         "SELECT id,institution FROM ledger_instruments WHERE budget_id=$1 AND institution IS NOT NULL", [budget],
       );
-      const liveIds = new Set(ledger.instruments.map((item) => item.id));
       const absent = currentInstruments.rows.filter((item) => !liveIds.has(item.id));
-      const seenInstitutions = new Set(ledger.instruments.map((item) => item.institution));
+      const seenInstitutions = new Set(instruments.map((item) => item.institution));
       for (const item of absent) {
         if (seenInstitutions.has(item.institution))
           await client.query("UPDATE ledger_instruments SET sync='unavailable' WHERE budget_id=$1 AND id=$2", [budget, item.id]);
       }
-      for (const item of ledger.instruments) {
+      for (const item of instruments) {
         const previousConnection = absent.some((row) => row.institution === item.institution);
         await this.writeInstrument(client, budget, { ...item, included: item.included && !previousConnection });
       }
-      for (const bill of ledger.bills) await this.writeBill(client, budget, bill);
+      for (const bill of ledger.bills) if (liveIds.has(bill.cardId)) await this.writeBill(client, budget, bill);
       const owners = await client.query<{ purchase_key: string; owner: Owner | "other" }>(
         "SELECT purchase_key, owner FROM bank_purchase_owners WHERE user_id=$1", [account.id],
       );
       const existing = new Map(owners.rows.map((row) => [row.purchase_key, row.owner]));
-      for (const row of ledger.movements) {
+      for (const row of observedMovements) {
         const owner = existing.get(row.id);
         await this.writeMovement(client, budget, { ...row, owner: owner && owner !== "other" ? owner : row.owner });
       }
-      for (const item of ledger.instruments) {
+      for (const item of instruments) {
         if (!item.completeFrom) continue;
         const observed = ledger.movements.filter((row) => row.instrumentId === item.id).map((row) => row.id);
         await client.query(
@@ -308,6 +327,39 @@ export class LedgerRepository {
           [budget, item.id, item.completeFrom, observed, financialDate()],
         );
       }
+    });
+  }
+
+  async reviewCardPurchase(userId: string, id: string, action: "register" | "ignore", today: string, expectedAmount?: number, due?: string) {
+    return this.transaction(userId, async (client, budget) => {
+      const ledger = await this.readFrom(client, userId, today);
+      if (ledger.pendingCardPurchases === undefined) throw new NotFoundError("A revisão de compras não está ativa.");
+      const manualId = `manual:bank:${id}`;
+      if (ledger.movements.some((row) => row.id === manualId)) return;
+      const purchase = ledger.pendingCardPurchases.find((row) => row.id === id);
+      if (!purchase) {
+        if (action === "ignore") return;
+        throw new NotFoundError("Compra pendente indisponível.");
+      }
+      if (action === "ignore") {
+        await client.query(
+          `INSERT INTO ledger_decisions(budget_id,movement_id,decision) VALUES($1,$2,'{"cardPurchaseIgnored":true}')
+           ON CONFLICT (budget_id,movement_id) DO UPDATE SET decision=ledger_decisions.decision || EXCLUDED.decision`,
+          [budget, id],
+        );
+        return;
+      }
+      if (purchase.amount !== expectedAmount) throw new ConflictError("O valor da compra mudou. Atualize antes de registrar.");
+      const card = ledger.instruments.find((item) => item.id === purchase.instrumentId);
+      if (card?.kind !== "card" || !card.institution) throw new NotFoundError("Cartão conectado indisponível.");
+      const invoiceDue = due || purchase.due || firstDue(card, purchase.date);
+      if (!invoiceDue || invoiceDue < purchase.date) throw new ConflictError("Informe o vencimento da fatura.");
+      await this.writeMovement(client, budget, {
+        id: manualId, origin: "manual", kind: "purchase", instrumentId: card.id, paymentMethod: "credit",
+        description: purchase.description, amount: purchase.amount, date: purchase.date, due: invoiceDue,
+        owner: purchase.owner === "unknown" ? "me" : purchase.owner, status: purchase.date > today ? "planned" : "posted",
+        recordedAt: new Date().toISOString(),
+      });
     });
   }
 

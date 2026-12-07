@@ -121,6 +121,34 @@ it("preserva a revisão do valor em aberto ao sincronizar e pede nova revisão s
   await expect(repo.reviewBillRemaining(id, invoice.id, 0, invoice.total, date)).rejects.toThrow("mudou");
 });
 
+it("acompanha cartões e só inclui no orçamento compras aprovadas após o corte", async () => {
+  const { id, email } = await user();
+  const other = await user();
+  const card: Instrument = { id: "gold", kind: "card", name: "Gold", included: true, institution: "nubank" };
+  await pool.query("UPDATE budgets SET card_review_from='2026-12-02T15:00:00Z' WHERE user_id=$1", [id]);
+  const fresh: Movement = { ...pending, id: "new-card-purchase", instrumentId: card.id, due: "2027-01-10" };
+  const old = { ...fresh, id: "old-card-purchase", date: "2026-12-01" };
+  const ignored = { ...fresh, id: "ignored-card-purchase" };
+  const batch = { instruments: [bank, card], movements: [old, fresh, ignored, pending],
+    bills: [{ id: "bill", cardId: card.id, due: "2026-12-10", total: 125_000 }] };
+  await repo.import(email, batch);
+  const before = await repo.read(id, date);
+  expect(before.instruments.map((item) => item.id)).toEqual([card.id]);
+  expect(before.bills[0].total).toBe(125_000);
+  expect(before.movements).toEqual([]);
+  expect(before.pendingCardPurchases?.map((row) => row.id).sort()).toEqual([ignored.id, fresh.id].sort());
+  expect(calculateLedger(before, date).months[0].outflows).toBe(0);
+  await expect(repo.reviewCardPurchase(other.id, fresh.id, "register", date, fresh.amount)).rejects.toThrow();
+  await repo.reviewCardPurchase(id, ignored.id, "ignore", date);
+  await Promise.all([repo.reviewCardPurchase(id, fresh.id, "register", date, fresh.amount),
+    repo.reviewCardPurchase(id, fresh.id, "register", date, fresh.amount)]);
+  await repo.import(email, batch);
+  const after = await repo.read(id, date);
+  expect(after.pendingCardPurchases).toEqual([]);
+  expect(after.movements).toMatchObject([{ origin: "manual", amount: fresh.amount, instrumentId: card.id }]);
+  expect(calculateLedger(after, date).months[1].outflows).toBe(fresh.amount);
+});
+
 it("isola a API v2 por conta autenticada e registra compra parcelada sem integração", async () => {
   const { id } = await user();
   const other = await user();

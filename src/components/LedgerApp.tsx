@@ -126,7 +126,7 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           A conta legada pode representar o saldo de um banco conectado. Em Configurações, vincule a conta correspondente ou confirme que os saldos são separados.
         </Alert>}
         {page === "home" && (overview.accounts.some((account) => account.included && account.stale) ||
-          ledger.bankSync?.sources.some((item) => item.status !== "ready")) &&
+          ledger.pendingCardPurchases === undefined && ledger.bankSync?.sources.some((item) => item.status !== "ready")) &&
           <Alert color="yellow">Há contas com dados bancários desatualizados ou incompletos. Confira a data no saldo de cada conta.</Alert>}
         {(page === "home" || page === "future") && ledger.movements.some((row) => row.review === "match" && row.status !== "cancelled") &&
           <Alert color="yellow">Há possíveis duplicidades. Os valores podem mudar após a revisão em Movimentações.</Alert>}
@@ -170,11 +170,12 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
             </div>
           </section>
           <div className="ledger-columns">
+            {ledger.pendingCardPurchases !== undefined ? <CardPurchaseQueue ledger={ledger} write={write} busy={saving} /> :
             <section className="ledger-panel"><h2>Compras a identificar</h2>
               {overview.pendingOwner.length ? <MovementList rows={overview.pendingOwner.slice(0, 6)} ledger={ledger} decide={decide} disabled={saving} write={write} />
                 : <p>Nenhuma compra a identificar.</p>}
               <button className="ledger-link" type="button" onClick={() => go("movements")}>Ver movimentações</button>
-            </section>
+            </section>}
             <div className="ledger-home-details">
               <details className="ledger-panel ledger-disclosure">
                 <summary>Compras recentes</summary>
@@ -517,13 +518,26 @@ function Cards({ ledger, overview, decide, disabled, today, write }: {
   const cards = ledger.instruments.filter((item) => item.kind === "card" && (!item.replacementId));
   return <div className="ledger-columns">
     {cards.map((card) => {
+      const reported = ledger.pendingCardPurchases === undefined ? [] : ledger.bills.filter((bill) => bill.cardId === card.id);
+      const reportedCurrent = reported.find((bill) => bill.due >= today) ?? reported.at(-1);
       const bills = overview.bills.filter((bill) => bill.cardId === card.id && (bill.due >= today.slice(0, 7) + "-01" || bill.outstanding > 0));
       const current = bills.find((bill) => bill.due >= today) ?? bills.find((bill) => bill.outstanding > 0 && !bill.requiresReview);
       return <section className="ledger-panel" key={card.id}>
         <h2>{card.name}</h2>
         <p>{card.sync === "ready" ? "Sincronizado" : card.institution ? "Sincronização incompleta ou indisponível" : "Controle manual"}
           {card.closingDay ? ` · Fecha dia ${card.closingDay}` : ""}{card.dueDay ? ` · Vence dia ${card.dueDay}` : ""}</p>
-        {current ? <p className="ledger-current-bill">Fatura atual <strong>{current.requiresReview ? "Em revisão" : money(current.outstanding)}</strong><span>Vencimento {dateLabel(current.due)}</span></p> : <p>Sem fatura atual confirmada.</p>}
+        {ledger.pendingCardPurchases !== undefined && card.institution && <>
+          {reportedCurrent ? <p className="ledger-current-bill">Total informado pelo banco <strong>{money(reportedCurrent.total)}</strong>
+            <span>Vencimento {dateLabel(reportedCurrent.due)} · Consulta</span></p> : <p>O banco ainda não informou o total da fatura.</p>}
+          {reported.length > 1 && <details className="ledger-disclosure">
+            <summary>Outras faturas informadas</summary>
+            <ul className="ledger-simple-list">{reported.filter((bill) => bill.id !== reportedCurrent?.id).map((bill) =>
+              <li key={bill.id}>{dateLabel(bill.due)} <strong>{money(bill.total)}</strong></li>)}</ul>
+          </details>}
+        </>}
+        {current ? <p className="ledger-current-bill">{ledger.pendingCardPurchases === undefined ? "Fatura atual" : "Lançamentos do orçamento"}
+          <strong>{current.requiresReview ? "Em revisão" : money(current.outstanding)}</strong><span>Vencimento {dateLabel(current.due)}</span></p>
+          : <p>{ledger.pendingCardPurchases === undefined ? "Sem fatura atual confirmada." : "Nenhum lançamento no orçamento para este cartão."}</p>}
         {bills.map((bill) => <details className="ledger-bill" key={bill.id}>
           <summary>{dateLabel(bill.due)}{bill.estimated ? " · Estimada" : ""}<strong>{bill.requiresReview ? "Restante em revisão" : `${money(bill.outstanding)} restante`}</strong></summary>
           <dl className="ledger-results">
@@ -547,6 +561,46 @@ function Cards({ ledger, overview, decide, disabled, today, write }: {
     })}
     {!cards.length && <p>Cadastre um cartão em Configurações.</p>}
   </div>;
+}
+
+function CardPurchaseQueue({ ledger, write, busy }: { ledger: Ledger; write: Write; busy: boolean }) {
+  const [error, setError] = useState("");
+  const [limit, setLimit] = useState(6);
+  const rows = ledger.pendingCardPurchases ?? [];
+  async function review(row: Movement, action: "register" | "ignore", due?: string) {
+    setError("");
+    try {
+      await write(`/ledger/card-purchases/${encodeURIComponent(row.id)}/review`, "PUT",
+        action === "register" ? { action, amount: row.amount, ...(due && { due }) } : { action });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Não foi possível revisar a compra.");
+    }
+  }
+  return <section className="ledger-panel">
+    <h2>Compras pendentes dos cartões</h2>
+    {error && <Alert color="red" role="alert">{error}</Alert>}
+    {rows.length === 0 ? <p>Nenhuma compra pendente.</p> : <ul className="ledger-movements">
+      {rows.slice(0, limit).map((row) => <li key={row.id}>
+        <div className="ledger-row-title">
+          <span><strong>{row.description}</strong><small>{dateLabel(row.date)} · {ledger.instruments.find((card) => card.id === row.instrumentId)?.name}</small></span>
+          <strong>{money(row.amount)}</strong>
+        </div>
+        <form className="ledger-form" onSubmit={(event) => {
+          event.preventDefault();
+          const due = String(new FormData(event.currentTarget).get("due") ?? "");
+          void review(row, "register", due);
+        }}>
+          {row.due ? <small>Vencimento {dateLabel(row.due)}</small>
+            : <TextInput name="due" type="date" label="Vencimento da fatura" required />}
+          <div className="ledger-inline">
+            <Button type="submit" variant="light" size="compact-sm" disabled={busy}>Registrar no orçamento</Button>
+            <Button type="button" variant="subtle" size="compact-sm" disabled={busy} onClick={() => void review(row, "ignore")}>Ignorar</Button>
+          </div>
+        </form>
+      </li>)}
+    </ul>}
+    {rows.length > limit && <Button variant="subtle" onClick={() => setLimit((count) => count + 6)}>Ver mais compras</Button>}
+  </section>;
 }
 
 function BillRemainingReview({ bill, write }: { bill: Overview["bills"][number]; write: Write }) {
