@@ -2,10 +2,63 @@ import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { render, screen, within } from "./render";
 import { LedgerApp } from "../src/components/LedgerApp";
-import { addMonths, localDate, monthOf } from "../src/lib/finance";
-import type { Ledger } from "../src/lib/ledger";
+import { addMonths, localDate, monthLabel, monthOf } from "../src/lib/finance";
+import { financialDate, type Ledger } from "../src/lib/ledger";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("navega por mês e exibe apenas as receitas e despesas previstas do período", async () => {
+  const month = monthOf(financialDate());
+  const next = addMonths(month, 1);
+  const following = addMonths(month, 2);
+  const ledger: Ledger = {
+    instruments: [{ id: "cash", kind: "account", name: "Conta", included: true, balance: 100_000 }],
+    bills: [], pendingCardPurchases: [],
+    movements: [
+      { id: "income", instrumentId: "cash", kind: "income", owner: "me", status: "planned",
+        description: "Salário", amount: 80_000, date: `${next}-06`, repeat: { every: 1 } },
+      { id: "rent", instrumentId: "cash", kind: "expense", owner: "me", status: "planned",
+        description: "Aluguel", amount: 25_000, date: `${next}-10` },
+      { id: "tax", instrumentId: "cash", kind: "expense", owner: "me", status: "planned",
+        description: "Imposto", amount: 14_000, date: `${following}-10` },
+    ],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  const previous = await screen.findByRole("button", { name: "Mês anterior" });
+  const forward = screen.getByRole("button", { name: "Próximo mês" });
+  expect(previous).toBeDisabled();
+  expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
+
+  await user.click(forward);
+  expect(screen.getByRole("heading", { name: monthLabel(next) })).toBeVisible();
+  const income = screen.getByText("Receitas previstas").closest("summary")!;
+  const expenses = screen.getByText("Despesas previstas").closest("summary")!;
+  expect(income).toHaveTextContent(/R\$\s800,00/);
+  expect(expenses).toHaveTextContent(/R\$\s250,00/);
+  await user.click(income);
+  expect(within(income.parentElement!).getByText("Salário")).toBeVisible();
+  expect(within(income.parentElement!).queryByText("Aluguel")).not.toBeInTheDocument();
+  await user.click(expenses);
+  expect(within(expenses.parentElement!).getByText("Aluguel")).toBeVisible();
+  expect(screen.queryByText("Imposto")).not.toBeInTheDocument();
+
+  await user.click(forward);
+  expect(screen.getByRole("heading", { name: monthLabel(following) })).toBeVisible();
+  expect(screen.getByText("Despesas previstas").closest("summary")).toHaveTextContent(/R\$\s140,00/);
+  await user.click(screen.getByRole("button", { name: "Futuro" }));
+  expect(screen.getByRole("heading", { name: monthLabel(following) })).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("Horizonte da projeção"), "3");
+  expect(screen.getByRole("button", { name: "Próximo mês" })).toBeDisabled();
+  await user.selectOptions(screen.getByLabelText("Horizonte da projeção"), "12");
+  expect(screen.getByRole("button", { name: "Próximo mês" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Mês anterior" }));
+  expect(screen.getByRole("heading", { name: monthLabel(next) })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Início" }));
+  await user.click(screen.getByRole("button", { name: "Mês anterior" }));
+  expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
+});
 
 it("edita a data inicial da série a partir de uma ocorrência e abre o novo período", async () => {
   const month = monthOf(localDate());

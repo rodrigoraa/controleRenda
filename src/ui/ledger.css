@@ -102,7 +102,6 @@
 }
 .ledger-balance-accounts { grid-area: 1 / 2 / 3; }
 .ledger-disclosure > summary { cursor: pointer; font-weight: 650; }
-.ledger-month-summary > h2 { margin: 0 0 10px; font-size: 1.16rem; }
 .ledger-home-details { display: grid; gap: 12px; min-width: 0; }
 .ledger-metric summary { padding: 16px; min-height: 98px; }
 .ledger-metric summary > span { font-size: .87rem; color: var(--cr-muted); }
@@ -111,6 +110,12 @@
 .ledger-metric-details { padding: 0 16px 14px; }
 .ledger-panel { padding: 20px; }
 .ledger-panel h2 { font-size: 1.16rem; margin: 0 0 10px; }
+.ledger-month-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.ledger-month-heading > h2 { margin: 0; font-size: 1.16rem; }
+.ledger-month-nav { display: flex; gap: 4px; }
+.ledger-month-nav button { border: 1px solid var(--cr-border); background: var(--cr-surface); }
+.ledger-month-nav button:disabled { opacity: .5; cursor: default; background: var(--cr-surface); }
+.ledger-metrics-projected { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ledger-panel p { margin: .5rem 0 1rem; color: var(--cr-muted); }
 .ledger-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .ledger-cards {
