@@ -7,6 +7,7 @@ import type { PendingBankPurchase } from "../lib/bank-feed";
 import {
   dateInMonth,
   dateLabel,
+  MAX_AMOUNT_CENTS,
   moneyInput,
   parseMoney,
   monthOf,
@@ -59,6 +60,8 @@ export function EntryForm({
   const [amount, setAmount] = useState(
     sourceAmount === undefined ? "" : moneyInput(sourceAmount),
   );
+  const [installmentAmount, setInstallmentAmount] = useState("");
+  const [byInstallment, setByInstallment] = useState(false);
   const [date, setDate] = useState(
     editing?.date ??
     bankPurchase?.invoiceDate ??
@@ -74,6 +77,15 @@ export function EntryForm({
     [settled, setSettled] = useState(false),
     [afterBalanceAnchor, setAfterBalanceAnchor] = useState(!!editing?.settledAfterBalanceAnchor),
     [error, setError] = useState("");
+  const hasInstallments = method === "card" && count > 1;
+  const amountIsPerInstallment = hasInstallments && byInstallment;
+  const amountInCents = parseMoney(
+    amountIsPerInstallment ? installmentAmount : amount,
+  );
+  const totalAmount =
+    amountInCents === null
+      ? null
+      : amountInCents * (amountIsPerInstallment ? count : 1);
   const actualDate = editing
     ? (editing.settledOn ? confirmedDate : undefined)
     : settled || (bankPurchase && !bankPurchase.awaitingBank)
@@ -97,30 +109,35 @@ export function EntryForm({
         ];
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const cents = parseMoney(amount);
     if (!description.trim())
       return setError("Informe uma descrição para o lançamento.");
-    if (cents === null || cents <= 0)
+    if (totalAmount === null || totalAmount <= 0)
       return setError(
         "Informe um valor maior que zero, com até duas casas decimais.",
+      );
+    if (totalAmount > MAX_AMOUNT_CENTS)
+      return setError(
+        `O total da compra deve ser de até ${money(MAX_AMOUNT_CENTS)}.`,
       );
     if (monthOf(date) < state.settings.initialMonth)
       return setError(
         "A data precisa estar no mês inicial do controle ou depois dele.",
       );
-    if (cents < count)
+    if (totalAmount < count)
       return setError("O total deve ser de pelo menos um centavo por parcela.");
+    if (hasInstallments && addMonths(monthOf(date), count - 1) > "2099-12")
+      return setError("A última parcela deve cair até dezembro de 2099.");
     onSave(
       {
         id: editing?.id ?? crypto.randomUUID(),
         description: description.trim(),
-        amount: cents,
+        amount: totalAmount,
         date,
         kind,
         method: kind === "income" ? "account" : method,
-        owner: kind === "income" || method === "account" ? "me" : owner,
+        owner: kind === "income" ? "me" : owner,
         category,
-        repeat: method === "card" && count > 1 ? "none" : repeat,
+        repeat: hasInstallments ? "none" : repeat,
         ...(editing?.installment ? { installment: editing.installment } : {}),
       },
       count,
@@ -195,21 +212,112 @@ export function EntryForm({
               : "Ex.: supermercado"
           }
         />
+        {kind === "expense" && (
+          <div className="cr-form-grid">
+            <NativeSelect
+              className="cr-field"
+              label={<>Forma de pagamento</>}
+              value={method}
+              disabled={!!editing || !!bankPurchase}
+              onChange={(e) => {
+                setMethod(e.target.value as Entry["method"]);
+                if (e.target.value === "account") setCount(1);
+              }}
+            >
+              <option value="account">Pix, débito ou dinheiro</option>
+              <option value="card">Cartão de crédito</option>
+            </NativeSelect>
+            <div className="person-field">
+              <NativeSelect
+                className="cr-field"
+                label={<>Responsável</>}
+                value={owner}
+                onChange={(e) => setOwner(e.target.value as Entry["owner"])}
+              >
+                {personOptions(state.people).map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.name}
+                  </option>
+                ))}
+              </NativeSelect>
+              {onAddPerson && !addingPerson && (
+                <Button
+                  type="button"
+                  variant="subtle"
+                  className="cr-add-person"
+                  onClick={() => setAddingPerson(true)}
+                >
+                  Adicionar pessoa
+                </Button>
+              )}
+              {onAddPerson && addingPerson && (
+                <PersonCreator
+                  onAdd={onAddPerson}
+                  onCreated={(person) => {
+                    setOwner(person.id);
+                    setAddingPerson(false);
+                  }}
+                  onCancel={() => setAddingPerson(false)}
+                />
+              )}
+            </div>
+          </div>
+        )}
+        {method === "card" &&
+          kind === "expense" &&
+          !editing &&
+          !bankPurchase &&
+          repeat === "none" && (
+            <div className="cr-form-grid">
+              <NativeSelect
+                className="cr-field"
+                label={<>Parcelas</>}
+                value={count}
+                onChange={(e) => setCount(Number(e.target.value))}
+              >
+                {Array.from({ length: 24 }, (_, i) => (
+                  <option value={i + 1} key={i}>
+                    {i === 0 ? "À vista" : `${i + 1} parcelas`}
+                  </option>
+                ))}
+              </NativeSelect>
+              {hasInstallments && (
+                <NativeSelect
+                  className="cr-field"
+                  label="Como informar o valor"
+                  value={byInstallment ? "installment" : "total"}
+                  onChange={(e) =>
+                    setByInstallment(e.currentTarget.value === "installment")
+                  }
+                >
+                  <option value="total">Valor total da compra</option>
+                  <option value="installment">Valor de cada parcela</option>
+                </NativeSelect>
+              )}
+            </div>
+          )}
         <div className="cr-form-grid">
           <TextInput
             className="cr-field"
             withAsterisk={false}
             label={
               <>
-                {method === "card" && count > 1
-                  ? "Valor total da compra (R$)"
-                  : "Valor (R$)"}
+                {amountIsPerInstallment
+                  ? "Valor de cada parcela (R$)"
+                  : hasInstallments
+                    ? "Valor total da compra (R$)"
+                    : "Valor (R$)"}
               </>
             }
             required
             inputMode="decimal"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            value={amountIsPerInstallment ? installmentAmount : amount}
+            onChange={(e) => {
+              const setValue = amountIsPerInstallment
+                ? setInstallmentAmount
+                : setAmount;
+              setValue(e.currentTarget.value);
+            }}
             placeholder="0,00"
           />
           <TextInput
@@ -232,6 +340,12 @@ export function EntryForm({
             onChange={(e) => setDate(e.target.value)}
           />
         </div>
+        {amountIsPerInstallment &&
+          totalAmount !== null &&
+          totalAmount > 0 &&
+          totalAmount <= MAX_AMOUNT_CENTS && (
+            <output className="field-note">Total da compra · {money(totalAmount)}</output>
+          )}
         {editing?.settledOn && (
           <>
             <TextInput
@@ -270,59 +384,6 @@ export function EntryForm({
             será aplicado a todas as parcelas desta compra. Pagamentos e
             repasses já registrados são mantidos.
           </p>
-        )}
-        {kind === "expense" && (
-          <div className="cr-form-grid">
-            <NativeSelect
-              className="cr-field"
-              label={<>Forma de pagamento</>}
-              value={method}
-              disabled={!!editing || !!bankPurchase}
-              onChange={(e) => {
-                setMethod(e.target.value as Entry["method"]);
-                if (e.target.value === "account") setCount(1);
-              }}
-            >
-              <option value="account">Pix, débito ou dinheiro</option>
-              <option value="card">Cartão de crédito</option>
-            </NativeSelect>
-            {method === "card" && (
-              <div className="person-field">
-                <NativeSelect
-                  className="cr-field"
-                  label={<>Responsável</>}
-                  value={owner}
-                  onChange={(e) => setOwner(e.target.value as Entry["owner"])}
-                >
-                  {personOptions(state.people).map((person) => (
-                    <option key={person.id} value={person.id}>
-                      {person.name}
-                    </option>
-                  ))}
-                </NativeSelect>
-                {onAddPerson && !addingPerson && (
-                  <Button
-                    type="button"
-                    variant="subtle"
-                    className="cr-add-person"
-                    onClick={() => setAddingPerson(true)}
-                  >
-                    Adicionar pessoa
-                  </Button>
-                )}
-                {onAddPerson && addingPerson && (
-                  <PersonCreator
-                    onAdd={onAddPerson}
-                    onCreated={(person) => {
-                      setOwner(person.id);
-                      setAddingPerson(false);
-                    }}
-                    onCancel={() => setAddingPerson(false)}
-                  />
-                )}
-              </div>
-            )}
-          </div>
         )}
         <div className="cr-form-grid">
           <NativeSelect
@@ -379,24 +440,6 @@ export function EntryForm({
             )}
           </div>
         )}
-        {method === "card" &&
-          kind === "expense" &&
-          !editing &&
-          !bankPurchase &&
-          repeat === "none" && (
-            <NativeSelect
-              className="cr-field"
-              label={<>Parcelas</>}
-              value={count}
-              onChange={(e) => setCount(Number(e.target.value))}
-            >
-              {Array.from({ length: 24 }, (_, i) => (
-                <option value={i + 1} key={i}>
-                  {i === 0 ? "À vista" : `${i + 1} parcelas`}
-                </option>
-              ))}
-            </NativeSelect>
-          )}
         {method === "card" && (
           <p className="field-note">
             <Info size={16} />
@@ -407,7 +450,7 @@ export function EntryForm({
                 : "O mês da data escolhida é o mês da fatura. As parcelas seguintes entram nos próximos meses."}
           </p>
         )}
-        {!editing && method === "card" && count > 1 && (
+        {hasInstallments && (
           <p className="field-note">
             O responsável escolhido vale para todas as {count} parcelas desta
             compra.

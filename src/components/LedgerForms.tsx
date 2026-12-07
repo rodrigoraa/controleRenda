@@ -1,8 +1,8 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Alert, Button, Checkbox, NativeSelect, TextInput } from "@mantine/core";
-import { dateLabel, money, parseMoney } from "../lib/finance";
+import { dateLabel, MAX_AMOUNT_CENTS, money, parseMoney } from "../lib/finance";
 import { financialDate, firstDue, installmentSchedule, type Instrument, type Ledger, type Movement, type MovementKind } from "../lib/ledger";
-import type { Owner } from "../lib/types";
+import type { Owner, Person } from "../lib/types";
 import { Modal } from "./Modal";
 
 export const movementName: Record<MovementKind, string> = {
@@ -20,7 +20,7 @@ export function cashMovementType(row: Movement) {
 export const statusName: Record<Movement["status"], string> = {
   planned: "Previsto", pending: "Pendente", posted: "Efetivado", cancelled: "Cancelado",
 };
-export type Write = (path: string, method: "POST" | "PUT", payload: unknown) => Promise<void>;
+export type Write = <T = void>(path: string, method: "POST" | "PUT" | "DELETE", payload?: unknown) => Promise<T>;
 export const formatAmount = (amount: number | null | undefined) => amount == null ? "Indisponível" : money(amount);
 
 export function peopleOptions(ledger: Ledger) {
@@ -61,12 +61,6 @@ function FinancialForm({ children, title, submit, close, action = "Salvar" }: {
   </Modal>;
 }
 
-function positiveMoney(value: FormDataEntryValue | null) {
-  const amount = parseMoney(String(value ?? ""));
-  if (!amount) throw new Error("Informe um valor maior que zero.");
-  return amount;
-}
-
 export function EditMovementDate({ row, write, close, saved }: {
   row: Movement; write: Write; close: () => void; saved: (date: string) => void;
 }) {
@@ -89,10 +83,15 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
   const [id] = useState(() => crypto.randomUUID());
   const [type, setType] = useState<MovementKind>(cashMode ? "expense" : "purchase");
   const [method, setMethod] = useState<NonNullable<Movement["paymentMethod"]> | "bill-payment">("debit");
+  const [amountMode, setAmountMode] = useState<"total" | "installment">("total");
+  const [totalInput, setTotalInput] = useState("");
+  const [installmentInput, setInstallmentInput] = useState("");
+  const [countInput, setCountInput] = useState("1");
   const [selected, setSelected] = useState("");
   const [person, setPerson] = useState<Owner>("me");
   const [newPerson, setNewPerson] = useState("");
   const [addingPerson, setAddingPerson] = useState(false);
+  const [savingPerson, setSavingPerson] = useState(false);
   const [personError, setPersonError] = useState("");
   const [repeat, setRepeat] = useState(false);
   const date = financialDate();
@@ -102,40 +101,54 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
   const purchase = kind === "purchase";
   const credit = purchase && method === "credit";
   const repayment = kind === "reimbursement";
+  const hasOwner = purchase || kind === "expense" || repayment;
   const payment = kind === "bill-payment";
   const transfer = kind === "transfer";
+  const perInstallment = credit && amountMode === "installment";
+  const count = credit ? Number(countInput) : 1;
+  const enteredAmount = parseMoney(perInstallment ? installmentInput : totalInput);
+  const total = enteredAmount === null ? null : enteredAmount * (perInstallment ? count : 1);
   const accounts = ledger.instruments.filter((item) => item.kind === "account" && !item.replacementId);
   const cards = ledger.instruments.filter((item) => item.kind === "card" && !item.replacementId);
   const sources = credit ? cards : accounts;
   const source = sources.find((item) => item.id === selected) ?? sources[0];
   const mayRepeat = kind === "income" || kind === "expense";
   async function addPerson() {
+    if (savingPerson || !newPerson.trim()) return;
     setPersonError("");
+    setSavingPerson(true);
     try {
-      await write("/ledger/people", "POST", { name: newPerson });
+      const created = await write<Person>("/ledger/people", "POST", { name: newPerson });
+      setPerson(created.id);
       setAddingPerson(false);
       setNewPerson("");
     } catch (error) {
       setPersonError(error instanceof Error ? error.message : "Não foi possível cadastrar.");
+    } finally {
+      setSavingPerson(false);
     }
   }
   return <FinancialForm title="Novo lançamento" close={close} action="Salvar lançamento" submit={async (form) => {
+    if (savingPerson) throw new Error("Aguarde o cadastro da pessoa.");
     if (!source) throw new Error("Cadastre uma conta ou cartão em Configurações.");
     const values = Object.fromEntries(form.entries());
+    if (!total) throw new Error("Informe um valor maior que zero, com até duas casas decimais.");
+    if (total > MAX_AMOUNT_CENTS) throw new Error(`O total deve ser de até ${money(MAX_AMOUNT_CENTS)}.`);
+    if (total < count) throw new Error("O total deve ser de pelo menos um centavo por parcela.");
     if (repayment && ["unknown", "me"].includes(person)) throw new Error("Escolha a pessoa que fez o repasse.");
     await write("/ledger/movements", "POST", {
       id, kind, instrumentId: source.id,
       description: values.description,
-      amount: positiveMoney(form.get("amount")),
+      amount: total,
       date: values.date,
-      owner: purchase || repayment ? person : "me",
+      owner: hasOwner ? person : "me",
       ...(purchase && method !== "bill-payment" && { paymentMethod: method }),
       ...(payment && { cardId: values.cardId }),
       ...(transfer && { toInstrumentId: values.toInstrumentId }),
       ...(values.due && { due: values.due }),
       ...(values.category && { category: values.category }),
       ...(values.notes && { notes: values.notes }),
-      ...(credit && { count: Number(values.count) }),
+      ...(credit && { count }),
       planned: values.planned === "on",
       ...(mayRepeat && repeat && {
         repeat: { every: Number(values.frequency), ...(values.until && { until: values.until }) },
@@ -149,28 +162,43 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
     }} data={cashMode ? cashMovementTypes : Object.entries(movementName).filter(([value]) => !["refund", "unclassified"].includes(value))
       .map(([value, label]) => ({ value, label }))} />
     <TextInput label="Descrição" name="description" required maxLength={160} autoFocus />
-    <TextInput label="Valor (R$)" name="amount" inputMode="decimal" placeholder="0,00" required />
     {(cashMode ? type === "expense" : purchase) && <NativeSelect label="Forma de pagamento" value={method}
       onChange={(event) => setMethod(event.currentTarget.value as typeof method)}
       data={cashMode ? [{ value: "debit", label: "À vista" }, { value: "credit", label: "Compra no crédito" },
         { value: "bill-payment", label: "Pagamento de fatura" }]
       : [{ value: "debit", label: "Débito" }, { value: "pix", label: "Pix" },
         { value: "cash", label: "Dinheiro" }, { value: "credit", label: "Crédito" }]} />}
+    {credit && <>
+      <TextInput label="Parcelas" type="number" min={1} max={120} value={countInput}
+        onChange={(event) => setCountInput(event.currentTarget.value)} required />
+      <NativeSelect label="Como informar o valor" value={amountMode}
+        onChange={(event) => setAmountMode(event.currentTarget.value === "installment" ? "installment" : "total")}
+        data={[{ value: "total", label: "Valor total da compra" }, { value: "installment", label: "Valor de cada parcela" }]} />
+    </>}
+    <TextInput label={perInstallment ? "Valor de cada parcela (R$)" : credit ? "Valor total da compra (R$)" : "Valor (R$)"}
+      inputMode="decimal" placeholder="0,00" value={perInstallment ? installmentInput : totalInput}
+      onChange={(event) => (perInstallment ? setInstallmentInput : setTotalInput)(event.currentTarget.value)} required />
+    {perInstallment && total !== null && total > 0 && total <= MAX_AMOUNT_CENTS &&
+      Number.isInteger(count) && count >= 1 && count <= 120 && <output>Total da compra · {money(total)}</output>}
     <NativeSelect label={credit ? "Cartão" : "Conta"} value={source?.id ?? ""} onChange={(event) => setSelected(event.currentTarget.value)}
       data={sources.length ? instrumentOptions(sources) : [{ value: "", label: "Cadastre em Configurações" }]} required />
     {transfer && <NativeSelect name="toInstrumentId" label="Conta de destino" required
       data={[{ value: "", label: "Escolher" }, ...instrumentOptions(accounts.filter((item) => item.id !== source?.id))]} />}
     {payment && <NativeSelect name="cardId" label="Cartão da fatura" required data={instrumentOptions(cards)} />}
-    {!cashMode && (purchase || repayment) && <>
+    {hasOwner && <>
       <NativeSelect label={repayment ? "Pessoa" : "Responsável"} value={person} onChange={(event) => setPerson(event.currentTarget.value as Owner)}
         data={peopleOptions(ledger).filter((item) => !repayment || !["unknown", "me"].includes(item.value))} />
       {addingPerson ? <div className="ledger-inline">
-        <TextInput label="Nome da pessoa" value={newPerson} onChange={(event) => setNewPerson(event.currentTarget.value)} maxLength={60} />
-        <Button type="button" variant="light" onClick={() => void addPerson()} disabled={!newPerson.trim()}>Cadastrar</Button>
+        <TextInput label="Nome da pessoa" value={newPerson} onChange={(event) => setNewPerson(event.currentTarget.value)}
+          disabled={savingPerson} maxLength={60} onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            void addPerson();
+          }} />
+        <Button type="button" variant="light" loading={savingPerson} onClick={() => void addPerson()} disabled={!newPerson.trim()}>Cadastrar</Button>
       </div> : <Button size="compact-sm" variant="subtle" type="button" onClick={() => setAddingPerson(true)}>Adicionar pessoa</Button>}
       {personError && <Alert color="red">{personError}</Alert>}
     </>}
-    {credit && <TextInput label="Parcelas" name="count" type="number" min={1} max={120} defaultValue={1} required />}
     {payment && <TextInput label="Vencimento da fatura" name="due" type="date" required />}
     {credit && !firstDue(source ?? { id: "", name: "", kind: "card", included: true }, date) &&
       <TextInput label="Vencimento da primeira fatura" name="due" type="date" required />}

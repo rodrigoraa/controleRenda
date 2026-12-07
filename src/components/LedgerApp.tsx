@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Alert, Button, Checkbox, NativeSelect, TextInput } from "@mantine/core";
+import { Alert, Button, Checkbox, NativeSelect, Radio, TextInput } from "@mantine/core";
 import { CalendarDays, ChevronLeft, ChevronRight, CreditCard, House, List, Plus, Settings, Wallet } from "lucide-react";
 import { apiRequest, type AuthUser } from "../lib/api";
 import { bankNames } from "../lib/bank-feed";
 import { dateLabel, money, monthLabel, parseMoney, shortDate } from "../lib/finance";
-import { calculateLedger, canEditMovementDate, financialDate, type Instrument, type Ledger, type Movement } from "../lib/ledger";
+import { calculateLedger, canDeleteMovement, canEditMovementDate, financialDate, type Instrument, type Ledger, type Movement } from "../lib/ledger";
+import type { DeleteScope } from "../lib/entry-editing";
 import type { Owner, State } from "../lib/types";
 import type { BudgetPersistence } from "../lib/persistence";
 import { parseBackup } from "../lib/validation";
 import { ThemeToggle } from "../ui/theme";
 import { AccountPanel } from "./AccountPanel";
+import { Modal } from "./Modal";
 import { cashMovementType, cashMovementTypes, EditMovementDate, formatAmount, instrumentOptions, movementName, NewInstrument, NewMovement, peopleOptions, PurchaseSimulation, statusName, type Write } from "./LedgerForms";
 import "../ui/ledger.css";
 
@@ -28,6 +30,7 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [page, setPage] = useState<View>("home");
   const [dialog, setDialog] = useState<"movement" | "instrument" | null>(null);
+  const [removing, setRemoving] = useState<Movement | null>(null);
   const [horizon, setHorizon] = useState<3 | 6 | 12>(6);
   const [withRepayments, setWithRepayments] = useState(false);
   const [monthIndex, setMonthIndex] = useState(0);
@@ -63,13 +66,14 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
 
   const overview = useMemo(() => ledger && calculateLedger(ledger, today, horizon, withRepayments),
     [ledger, today, horizon, withRepayments]);
-  const write: Write = async (path, method, payload) => {
+  const write: Write = async <T,>(path: string, method: "POST" | "PUT" | "DELETE", payload?: unknown) => {
     setSaving(true);
     setNotice("");
     try {
-      await apiRequest(path, method, payload, user.id);
+      const result = await apiRequest<T>(path, method, payload, user.id);
       await refresh();
       setNotice("Alteração salva.");
+      return result;
     } finally {
       setSaving(false);
     }
@@ -214,8 +218,8 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
             </div>
           </div>
         </>}
-        {page === "movements" && <Movements ledger={ledger} decide={decide} disabled={saving} today={today} write={write} />}
-        {page === "cards" && <Cards ledger={ledger} overview={overview} decide={decide} disabled={saving} today={today} write={write} />}
+        {page === "movements" && <Movements ledger={ledger} decide={decide} disabled={saving} today={today} write={write} onDelete={setRemoving} />}
+        {page === "cards" && <Cards ledger={ledger} overview={overview} decide={decide} disabled={saving} today={today} write={write} onDelete={setRemoving} />}
         {page === "future" && projected && <>
           <div className="ledger-inline ledger-projection-controls">
             <NativeSelect label="Horizonte da projeção" value={horizon} onChange={(event) => {
@@ -249,13 +253,14 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           <section className="ledger-panel"><h2>Recorrências e compromissos</h2>
             <MovementList rows={ledger.movements.filter((row) => !row.linkedTo && (row.repeat || row.status === "planned") &&
               (row.date.slice(0, 7) === projected.month || row.date < today || row.repeat)).slice(0, 40)}
-              ledger={ledger} decide={decide} disabled={saving} today={today} />
+              ledger={ledger} decide={decide} disabled={saving} today={today} onDelete={setRemoving} />
           </section>
         </>}
         {page === "settings" && <SettingsView user={user} onLogout={onLogout} ledger={ledger} overview={overview}
           write={write} openInstrument={() => setDialog("instrument")} legacyBudget={legacyBudget} persistence={persistence} refresh={refresh} />}
         {dialog === "movement" && <NewMovement ledger={ledger} write={write} close={() => setDialog(null)} />}
         {dialog === "instrument" && <NewInstrument write={write} close={() => setDialog(null)} />}
+        {removing && <DeleteMovement row={removing} write={write} busy={saving} close={() => setRemoving(null)} />}
       </>}
     </main>
   </div>;
@@ -312,9 +317,43 @@ function ProjectionChart({ overview, selected, choose }: { overview: Overview; s
 
 type Decide = (row: Movement, value: Record<string, unknown>) => Promise<void>;
 
-function MovementList({ rows, ledger, decide, disabled, today = financialDate(), readOnly, write, onEditDate }: {
+function DeleteMovement({ row, write, busy, close }: { row: Movement; write: Write; busy: boolean; close: () => void }) {
+  const [scope, setScope] = useState<DeleteScope>("single");
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setError("");
+    try {
+      await write(`/ledger/movements/${encodeURIComponent(row.id)}?scope=${scope}`, "DELETE");
+      close();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Não foi possível excluir o lançamento.");
+    }
+  }
+  return <Modal title="Excluir lançamento" subtitle={row.description} onClose={() => { if (!busy) close(); }}>
+    <form className="ledger-form" onSubmit={(event) => void submit(event)} aria-busy={busy}>
+      <p>{money(row.amount)} · {dateLabel(row.date)}</p>
+      {(row.repeat || row.seriesId) && <p>Toda a recorrência, inclusive as ocorrências confirmadas, será excluída.</p>}
+      {row.installment && row.group && <fieldset className="cr-delete-options" disabled={busy}>
+        <legend>O que deseja excluir?</legend>
+        <Radio name="delete-scope" checked={scope === "single"} onChange={() => setScope("single")}
+          label="Somente esta parcela" description={`Parcela ${row.installment.index}/${row.installment.count}`} />
+        <Radio name="delete-scope" checked={scope === "purchase"} onChange={() => setScope("purchase")}
+          label="Todas as parcelas" description="Remove todas as parcelas cadastradas desta compra." />
+      </fieldset>}
+      {error && <Alert color="red" role="alert">{error}</Alert>}
+      <footer className="cr-form-footer">
+        <Button type="button" variant="default" disabled={busy} onClick={close}>Cancelar</Button>
+        <Button type="submit" color="red" loading={busy}>Excluir</Button>
+      </footer>
+    </form>
+  </Modal>;
+}
+
+function MovementList({ rows, ledger, decide, disabled, today = financialDate(), readOnly, write, onEditDate, onDelete }: {
   rows: Movement[]; ledger: Ledger; decide: Decide; disabled: boolean; today?: string; readOnly?: boolean;
-  write?: Write; onEditDate?: (row: Movement) => void;
+  write?: Write; onEditDate?: (row: Movement) => void; onDelete?: (row: Movement) => void;
 }) {
   if (!rows.length) return <p>Nenhuma movimentação.</p>;
   const people = peopleOptions(ledger);
@@ -323,15 +362,20 @@ function MovementList({ rows, ledger, decide, disabled, today = financialDate(),
   return <ul className="ledger-movements">{rows.map((row) => <li key={row.id}>
     <div className="ledger-row-title">
       <span><strong>{row.description}</strong><small>{dateLabel(row.date)} · {ledger.instruments.find((item) => item.id === row.instrumentId)?.name}
-        {row.installment ? ` · Parcela ${row.installment.index}/${row.installment.count}` : ""}</small></span>
+        {row.installment ? ` · Parcela ${row.installment.index}/${row.installment.count}` : ""}
+        {cashMode && row.kind === "expense" && row.owner !== "me" &&
+          ` · ${people.find((person) => person.value === row.owner)?.label ?? "A identificar"}`}</small></span>
       <span><strong>{money(row.amount)}</strong><small>{movementName[cashMode ? cashMovementType(row) : row.kind]} · {
         cashMode && cardIds.has(row.instrumentId) && row.status !== "cancelled" ? "Na fatura" : row.bankStatusUnknown ? "Banco sem status" : statusName[row.status]
       }</small></span>
     </div>
-    {onEditDate && canEditMovementDate(row) && <div>
-      <Button type="button" variant="subtle" size="compact-sm" disabled={disabled}
+    {(onEditDate && canEditMovementDate(row) || onDelete && canDeleteMovement(row)) && <div className="ledger-inline">
+      {onEditDate && canEditMovementDate(row) && <Button type="button" variant="subtle" size="compact-sm" disabled={disabled}
         aria-label={`Editar data de ${row.description} em ${dateLabel(row.date)}`}
-        onClick={() => onEditDate(row)}>Editar data</Button>
+        onClick={() => onEditDate(row)}>Editar data</Button>}
+      {onDelete && canDeleteMovement(row) && <Button type="button" variant="subtle" size="compact-sm" color="red" disabled={disabled}
+        aria-label={`Excluir ${row.description} em ${dateLabel(row.date)}`}
+        onClick={() => onDelete(row)}>Excluir</Button>}
     </div>}
     {!readOnly && row.notes && <details><summary>Observações</summary><p>{row.notes}</p></details>}
     {!readOnly && row.kind === "purchase" && row.status !== "cancelled" &&
@@ -510,7 +554,9 @@ function Review({ row, ledger, decide, disabled }: { row: Movement; ledger: Ledg
   </details>;
 }
 
-function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger; decide: Decide; disabled: boolean; today: string; write: Write }) {
+function Movements({ ledger, decide, disabled, today, write, onDelete }: {
+  ledger: Ledger; decide: Decide; disabled: boolean; today: string; write: Write; onDelete: (row: Movement) => void;
+}) {
   const [period, setPeriod] = useState(today.slice(0, 7));
   const [editing, setEditing] = useState<Movement | null>(null);
   const [person, setPerson] = useState("");
@@ -542,7 +588,7 @@ function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger;
         data={[all, ...Object.entries(statusName).map(([value, label]) => ({ value, label }))]} />
     </div>
     <Checkbox className="ledger-review-toggle" label="Mostrar conciliações pendentes de qualquer período" checked={review} onChange={(event) => setReview(event.currentTarget.checked)} />
-    <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write}
+    <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write} onDelete={onDelete}
       onEditDate={(row) => setEditing(row.seriesId ? ledger.movements.find((item) => item.id === row.seriesId) ?? null : row)} />
     {rows.length > limit && <Button variant="light" onClick={() => setLimit(limit + 30)}>Ver mais movimentações</Button>}
     {editing && <EditMovementDate row={editing} write={write} close={() => setEditing(null)} saved={(date) => {
@@ -552,8 +598,8 @@ function Movements({ ledger, decide, disabled, today, write }: { ledger: Ledger;
   </section>;
 }
 
-function Cards({ ledger, overview, decide, disabled, today, write }: {
-  ledger: Ledger; overview: Overview; decide: Decide; disabled: boolean; today: string; write: Write;
+function Cards({ ledger, overview, decide, disabled, today, write, onDelete }: {
+  ledger: Ledger; overview: Overview; decide: Decide; disabled: boolean; today: string; write: Write; onDelete: (row: Movement) => void;
 }) {
   const cards = ledger.instruments.filter((item) => item.kind === "card");
   return <div className="ledger-cards">
@@ -608,7 +654,7 @@ function Cards({ ledger, overview, decide, disabled, today, write }: {
               <Button size="compact-sm" variant="subtle" disabled={disabled} onClick={() => void decide(payment, { separate: true })}>Confirmar pagamento distinto</Button>
             </li>)}</ul>
           </Alert>}
-          <MovementList rows={bill.rows} ledger={ledger} decide={decide} disabled={disabled} write={write} />
+          <MovementList rows={bill.rows} ledger={ledger} decide={decide} disabled={disabled} write={write} onDelete={onDelete} />
         </details>)}
       </section>;
     })}

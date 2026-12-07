@@ -76,6 +76,55 @@ it("permite somente uma gravação concorrente para a mesma revisão", async () 
   });
   expect((await repo.readBudget(userId)).revision).toBe(1);
 });
+it("persiste o responsável de uma despesa à vista e seu ajuste", async () => {
+  const state = createEmptyState("2026-11");
+  state.people = [{ id: "person_alex", name: "Alex" }];
+  state.entries = [
+    {
+      id: "padaria",
+      description: "Padaria",
+      amount: 4235,
+      date: "2026-11-09",
+      kind: "expense",
+      method: "account",
+      owner: "person_alex",
+      category: "Alimentação",
+      repeat: "none",
+    },
+  ];
+  state.overrides["padaria:2026-11"] = {
+    description: "Padaria",
+    amount: 4235,
+    owner: "mother",
+    category: "Alimentação",
+  };
+
+  await repo.saveBudget(userId, state, 0);
+  const { state: loaded } = await repo.readBudget(userId);
+  expect(loaded.entries).toEqual(state.entries);
+  expect(loaded.overrides).toEqual(state.overrides);
+
+  const income = {
+    ...state,
+    entries: state.entries.map((entry) => ({
+      ...entry,
+      kind: "income" as const,
+    })),
+  };
+  await expect(repo.saveBudget(userId, income, 1)).rejects.toThrow(
+    "Backup inválido",
+  );
+  await expect(
+    repo.saveBudget(
+      userId,
+      {
+        ...income,
+        entries: income.entries.map((entry) => ({ ...entry, owner: "me" })),
+      },
+      1,
+    ),
+  ).rejects.toThrow("Backup inválido");
+});
 it("não expõe outro orçamento por id inexistente", async () => {
   await expect(repo.readBudget(randomUUID())).rejects.toBeInstanceOf(
     NotFoundError,

@@ -17,6 +17,8 @@ export function addDays(date: string, count: number): string {
   day.setUTCDate(day.getUTCDate() + count);
   return day.toISOString().slice(0, 10);
 }
+export const MAX_AMOUNT_CENTS = 100_000_000_000;
+
 export function parseMoney(input: string): number | null {
   let value = input.trim().replace(/^R\$\s*/, "");
   if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(value))
@@ -24,7 +26,7 @@ export function parseMoney(input: string): number | null {
   if (!/^\d+([.,]\d{1,2})?$/.test(value)) return null;
   const [whole, fraction = ""] = value.replace(",", ".").split(".");
   const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  return Number.isSafeInteger(amount) && amount <= 100_000_000_000
+  return Number.isSafeInteger(amount) && amount <= MAX_AMOUNT_CENTS
     ? amount
     : null;
 }

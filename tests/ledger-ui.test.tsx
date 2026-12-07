@@ -100,6 +100,49 @@ it("edita a data inicial da série a partir de uma ocorrência e abre o novo per
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
+it("confirma a exclusão de uma compra parcelada e permite tentar novamente se o servidor falhar", async () => {
+  const date = financialDate();
+  const ledger: Ledger = {
+    instruments: [{ id: "card", kind: "card", name: "Cartão", included: true }],
+    bills: [],
+    movements: [{
+      id: "purchase:1", instrumentId: "card", kind: "purchase", origin: "manual",
+      status: "posted", owner: "me", amount: 2_500, description: "Tênis", date,
+      group: "purchase", installment: { index: 1, count: 2 },
+    }],
+  };
+  let attempts = 0;
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === "DELETE") {
+      expect(path).toBe("/api/ledger/movements/purchase%3A1?scope=purchase");
+      if (++attempts === 1) return Response.json({ message: "Servidor ocupado." }, { status: 500 });
+      ledger.movements = [];
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(ledger);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  await screen.findByRole("button", { name: "Novo lançamento" });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Movimentações" }));
+  const remove = screen.getByRole("button", { name: /Excluir Tênis/ });
+  await user.click(remove);
+  const dialog = () => within(screen.getByRole("dialog", { name: "Excluir lançamento" }));
+  await user.click(dialog().getByRole("button", { name: "Cancelar" }));
+  expect(attempts).toBe(0);
+  await user.click(remove);
+  expect(dialog().getByRole("radio", { name: "Somente esta parcela" })).toBeChecked();
+  await user.click(dialog().getByRole("radio", { name: "Todas as parcelas" }));
+  await user.click(dialog().getByRole("button", { name: "Excluir" }));
+  expect(await dialog().findByRole("alert")).toHaveTextContent("Servidor ocupado.");
+  await user.click(dialog().getByRole("button", { name: "Excluir" }));
+  await screen.findByText("Nenhuma movimentação.");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByText("Tênis")).not.toBeInTheDocument();
+  expect(attempts).toBe(2);
+});
+
 it("mostra todos os cartões cadastrados, inclusive sem fatura ou vinculados a outro cartão", async () => {
   const ledger: Ledger = {
     instruments: [

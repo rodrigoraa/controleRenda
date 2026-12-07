@@ -61,6 +61,11 @@ export type Movement = {
 export function canEditMovementDate(row: Movement) {
   return row.origin === "manual" && row.status !== "cancelled" && (!row.linkedTo || !!row.repeat);
 }
+
+export function canDeleteMovement(row: Movement) {
+  return (row.origin === "manual" || row.origin === "legacy" && !row.id.startsWith("legacy-queue:")) &&
+    row.status !== "cancelled" && !row.linkedTo;
+}
 export type LedgerBill = {
   id: string; cardId: string; due: string; total: number;
   payments?: { id: string; date: string; amount: number }[];

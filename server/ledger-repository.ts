@@ -1,12 +1,14 @@
 import type pg from "pg";
 import { addDays, addMonths, dateInMonth, monthOf } from "../src/lib/finance";
 import { legacyAccount, legacyCard, legacyLedger } from "../src/lib/ledger-legacy";
-import { canEditMovementDate, expandMovements, financialDate, firstDue, type Instrument, type Ledger, type LedgerBill, type Movement, type MovementKind } from "../src/lib/ledger";
+import { canDeleteMovement, canEditMovementDate, expandMovements, financialDate, firstDue, type Instrument, type Ledger, type LedgerBill, type Movement, type MovementKind } from "../src/lib/ledger";
+import type { DeleteScope } from "../src/lib/entry-editing";
 import type { Owner, Person } from "../src/lib/types";
 import { addPersonToBudget } from "../src/lib/people";
 import { ConflictError, NotFoundError, PostgresRepository } from "./repository";
 
 export type LedgerDecision = {
+  deleted?: boolean;
   cardPurchaseIgnored?: boolean;
   owner?: Owner;
   kind?: MovementKind;
@@ -152,19 +154,21 @@ export class LedgerRepository {
         mapped.push(item);
     }
     const replacements = new Map(mapped.flatMap((item) => item.replacementId ? [[item.id, item.replacementId] as const] : []));
-    const allManual = [...legacy.movements, ...rows.filter((row) => row.origin !== "bank")].map((row): Movement => {
-      const rescheduledOn = annotations.get(row.id)?.rescheduledOn;
-      return {
-        ...row, instrumentId: replacements.get(row.instrumentId) ?? row.instrumentId,
-        ...(row.cardId && { cardId: replacements.get(row.cardId) ?? row.cardId }),
-        ...(row.toInstrumentId && { toInstrumentId: replacements.get(row.toInstrumentId) ?? row.toInstrumentId }),
-        ...(rescheduledOn && {
-          date: rescheduledOn,
-          status: row.status === "posted" && rescheduledOn > today ? "planned" : row.status,
-          ...(row.repeat && { originalSeriesDate: row.date }),
-        }),
-      };
-    });
+    const allManual = [...legacy.movements, ...rows.filter((row) => row.origin !== "bank")]
+      .filter((row) => !annotations.get(row.id)?.deleted)
+      .map((row): Movement => {
+        const rescheduledOn = annotations.get(row.id)?.rescheduledOn;
+        return {
+          ...row, instrumentId: replacements.get(row.instrumentId) ?? row.instrumentId,
+          ...(row.cardId && { cardId: replacements.get(row.cardId) ?? row.cardId }),
+          ...(row.toInstrumentId && { toInstrumentId: replacements.get(row.toInstrumentId) ?? row.toInstrumentId }),
+          ...(rescheduledOn && {
+            date: rescheduledOn,
+            status: row.status === "posted" && rescheduledOn > today ? "planned" : row.status,
+            ...(row.repeat && { originalSeriesDate: row.date }),
+          }),
+        };
+      });
     const manual = expandMovements(allManual,
       dateInMonth(addMonths(monthOf(today), 11), 31));
     const explicitlyLinked = new Map(manual.flatMap((row) => row.origin === "legacy" && row.candidates?.[0]
@@ -504,6 +508,40 @@ export class LedgerRepository {
           throw new NotFoundError("Conta, cartão ou pessoa indisponível.");
         await this.writeMovement(client, budget, row);
       }
+    });
+  }
+
+  async remove(userId: string, today: string, id: string, scope: DeleteScope) {
+    return this.transaction(userId, async (client, budget) => {
+      const ledger = await this.readFrom(client, userId, today);
+      const row = ledger.movements.find((item) => item.id === id);
+      if (!row) return;
+      if (!canDeleteMovement(row))
+        throw new NotFoundError("Movimentação indisponível para exclusão.");
+      let targets = [row.seriesId ?? row.id];
+      if (scope === "purchase") {
+        if (!row.installment || !row.group)
+          throw new ConflictError("Selecione uma compra parcelada.");
+        if (row.origin === "legacy") {
+          const { state } = await this.budgets.readBudget(userId, client);
+          targets = state.entries.filter((entry) => entry.installment?.group === row.group)
+            .map((entry) => `legacy:${entry.id}:${monthOf(entry.date)}`);
+        } else {
+          targets = ledger.movements.filter((item) => item.origin === "manual" && item.installment &&
+            item.group === row.group && item.instrumentId === row.instrumentId).map((item) => item.id);
+        }
+      }
+      const targetIds = new Set(targets);
+      if (ledger.movements.some((item) => item.linkedTo && (targetIds.has(item.id) ||
+          (item.seriesId && targetIds.has(item.seriesId)))))
+        throw new ConflictError("A exclusão inclui lançamentos conciliados com o banco.");
+      // Keep the IDs reserved so retries and card sync cannot recreate deleted movements.
+      await client.query(
+        `INSERT INTO ledger_decisions(budget_id,movement_id,decision)
+         SELECT $1, id, '{"deleted":true}'::jsonb FROM unnest($2::text[]) AS id
+         ON CONFLICT(budget_id,movement_id) DO UPDATE SET decision=ledger_decisions.decision || EXCLUDED.decision`,
+        [budget, targets],
+      );
     });
   }
 

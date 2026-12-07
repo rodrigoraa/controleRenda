@@ -48,7 +48,7 @@ const entry = z
   })
   .strict()
   .refine((e) => e.method !== "card" || e.kind === "expense")
-  .refine((e) => e.method !== "account" || e.owner === "me")
+  .refine((e) => e.kind !== "income" || e.owner === "me")
   .refine((e) => !e.endMonth || e.endMonth >= monthOf(e.date))
   .refine((e) => !e.bankPurchaseKey || (
     e.kind === "expense" && e.repeat === "none" && !e.installment
@@ -169,7 +169,7 @@ const schema = z
     ])
       if (!lookup(key)) issue();
     for (const [key, change] of Object.entries(s.overrides))
-      if (lookup(key)?.method === "account" && change.owner !== "me") issue();
+      if (lookup(key)?.kind === "income" && change.owner !== "me") issue();
     for (const [key, value] of Object.entries(s.settled))
       if (
         lookup(key)?.method !== "account" ||

@@ -21,6 +21,7 @@ import {
 import type { Entry, Occurrence, Person } from "../lib/types";
 import { OwnerSelect } from "./PersonControls";
 import { money, shortDate } from "../lib/finance";
+import { personName } from "../lib/people";
 import "../ui/lists.css";
 type Props = {
   items: Occurrence[];
@@ -134,6 +135,12 @@ export function TransactionsTable({
                       <span>{row.category}</span>
                       <span aria-hidden="true">·</span>
                       <span>{shortDate(row.date)}</span>
+                      {row.method === "account" && row.owner !== "me" && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{personName(people, row.owner)}</span>
+                        </>
+                      )}
                       {row.installment && (
                         <Badge
                           variant="light"

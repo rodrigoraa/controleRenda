@@ -9,6 +9,7 @@ import { tokenHash } from "../../server/security";
 import { LedgerRepository } from "../../server/ledger-repository";
 import { PostgresRepository } from "../../server/repository";
 import { createEmptyState } from "../../src/lib/validation";
+import { splitPurchase } from "../../src/lib/finance";
 import { calculateLedger, type Instrument, type Movement } from "../../src/lib/ledger";
 
 const pool = createPool(process.env.TEST_DATABASE_URL!);
@@ -169,6 +170,11 @@ it("acompanha cartões e só inclui no orçamento compras aprovadas após o cort
   expect(after.pendingCardPurchases).toEqual([]);
   expect(after.movements).toMatchObject([{ origin: "manual", amount: fresh.amount, instrumentId: card.id }]);
   expect(calculateLedger(after, date).months[1].outflows).toBe(fresh.amount);
+  await repo.remove(id, date, after.movements[0].id, "single");
+  await repo.import(email, batch);
+  const resynced = await repo.read(id, date);
+  expect(resynced.pendingCardPurchases).toEqual([]);
+  expect(resynced.movements).toEqual([]);
 });
 
 it("isola a API v2 por conta autenticada e registra compra parcelada sem integração", async () => {
@@ -210,9 +216,50 @@ it("isola a API v2 por conta autenticada e registra compra parcelada sem integra
     const updated = await repo.read(id, date);
     expect(updated.movements.map((row) => row.owner)).toEqual(Array(3).fill(updated.people![0].id));
     expect((await repo.read(other.id, date)).movements).toEqual([]);
+    const remove = (movementId: string, scope: "single" | "purchase") => app.inject({
+      method: "DELETE", url: `/api/ledger/movements/${encodeURIComponent(movementId)}?scope=${scope}`, headers,
+    });
+    expect((await remove(first.id, "single")).statusCode).toBe(204);
+    expect((await repo.read(id, date)).movements).toHaveLength(2);
+    expect((await remove(updated.movements[1].id, "purchase")).statusCode).toBe(204);
+    expect((await remove(updated.movements[1].id, "purchase")).statusCode).toBe(204);
+    expect((await repo.read(id, date)).movements).toEqual([]);
+    expect((await app.inject({ method: "POST", url: "/api/ledger/movements", headers, payload })).statusCode).toBe(204);
+    expect((await repo.read(id, date)).movements).toEqual([]);
   } finally {
     await app.close();
   }
+});
+
+it("exclui uma recorrência manual e protege a recorrência conciliada com o banco", async () => {
+  const { id, email } = await user();
+  const today = "2027-02-10";
+  const rent: Movement = { id: "rent", instrumentId: bank.id, kind: "expense", description: "Aluguel",
+    origin: "manual", owner: "me", status: "posted", amount: pending.amount, date,
+    repeat: { every: 1 } };
+  await repo.import(email, { instruments: [bank], movements: [{ ...pending, status: "posted" }], bills: [] });
+  await repo.add(id, [rent, { ...rent, id: "phone", description: "Telefone", amount: 10_000 }]);
+  await repo.decide(id, today, pending.id, { linkedTo: rent.id });
+  await expect(repo.remove(id, today, pending.id, "single")).rejects.toThrow("indisponível");
+  await expect(repo.remove(id, today, "rent:2027-02-04", "single")).rejects.toThrow("conciliados");
+  await repo.remove(id, today, "phone:2027-02-04", "single");
+  const ledger = await repo.read(id, today);
+  expect(ledger.movements.find((row) => row.id === rent.id)?.linkedTo).toBe(pending.id);
+  expect(ledger.movements.some((row) => row.id === "phone" || row.seriesId === "phone")).toBe(false);
+});
+
+it("exclui todas as parcelas legadas, inclusive fora da projeção atual, e preserva o pagamento", async () => {
+  const { id } = await user();
+  const budgets = new PostgresRepository(pool);
+  const state = createEmptyState("2026-12");
+  state.entries = splitPurchase({ id: "old", kind: "expense", method: "card", description: "Compra antiga",
+    owner: "me", amount: 120_000, date, repeat: "none", category: "Compras" }, 24);
+  state.payments = [{ id: "paid", month: "2026-12", amount: 5_000, date }];
+  await budgets.saveBudget(id, state, 0);
+  await repo.remove(id, date, "legacy:old-1:2026-12", "purchase");
+  const ledger = await repo.read(id, "2028-12-04");
+  expect(ledger.movements).toMatchObject([{ id: "legacy-payment:paid", amount: 5_000 }]);
+  expect(ledger.movements).toHaveLength(1);
 });
 
 it("preserva os dados das migrações 001–006 ao atualizar uma cópia no PostgreSQL", async () => {

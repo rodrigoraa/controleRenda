@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { fireEvent, render, screen } from "./render";
+import { fireEvent, render, screen, within } from "./render";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
-import { createEmptyState } from "../src/lib/validation";
+import { createEmptyState, parseBackup } from "../src/lib/validation";
 import { occurrences, splitPurchase } from "../src/lib/finance";
 import type { BudgetPersistence } from "../src/lib/persistence";
 import type { State } from "../src/lib/types";
@@ -14,7 +14,7 @@ function persisted(initial: State) {
     load: async () => ({ state, snapshot: revision, error: null }),
     save: async (next, expected) => {
       expect(expected).toBe(revision);
-      state = next;
+      state = parseBackup(JSON.stringify(next));
       revision = String(Number(revision) + 1);
       return { state, snapshot: revision, error: null };
     },
@@ -39,6 +39,65 @@ function existing() {
   );
   return state;
 }
+it("cadastra cinco parcelas iguais a partir do valor de cada parcela", async () => {
+  const { persistence, read } = persisted(createEmptyState("2026-11"));
+  const user = userEvent.setup();
+  render(<App today="2026-11-09" persistence={persistence} />);
+
+  await user.click(screen.getByRole("button", { name: "Novo lançamento" }));
+  await user.type(screen.getByLabelText("Descrição"), "Compra em cinco vezes");
+  await user.selectOptions(screen.getByLabelText("Forma de pagamento"), "card");
+  await user.selectOptions(screen.getByLabelText("Responsável"), "mother");
+  await user.selectOptions(screen.getByLabelText("Parcelas"), "5");
+  await user.selectOptions(
+    screen.getByLabelText("Como informar o valor"),
+    screen.getByRole("option", { name: "Valor de cada parcela" }),
+  );
+  await user.type(screen.getByLabelText("Valor de cada parcela (R$)"), "42,35");
+  expect(screen.getByText(/Total da compra.*211,75/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Salvar lançamento" }));
+
+  expect(read().entries).toHaveLength(5);
+  expect(
+    read().entries.map(({ amount, date, owner }) => ({ amount, date, owner })),
+  ).toEqual([
+    { amount: 4235, date: "2026-11-09", owner: "mother" },
+    { amount: 4235, date: "2026-12-09", owner: "mother" },
+    { amount: 4235, date: "2027-01-09", owner: "mother" },
+    { amount: 4235, date: "2027-02-09", owner: "mother" },
+    { amount: 4235, date: "2027-03-09", owner: "mother" },
+  ]);
+});
+it("registra e corrige o responsável de uma despesa à vista", async () => {
+  const state = createEmptyState("2026-11");
+  state.people = [{ id: "person_alex", name: "Alex" }];
+  const { persistence, read } = persisted(state);
+  const user = userEvent.setup();
+  render(<App today="2026-11-09" persistence={persistence} />);
+
+  await user.click(screen.getByRole("button", { name: "Novo lançamento" }));
+  await user.type(screen.getByLabelText("Descrição"), "Padaria à vista");
+  await user.type(screen.getByLabelText("Valor (R$)"), "42,35");
+  await user.selectOptions(screen.getByLabelText("Responsável"), "person_alex");
+  await user.click(screen.getByRole("button", { name: "Salvar lançamento" }));
+  expect(read().entries[0]).toMatchObject({
+    amount: 4235,
+    method: "account",
+    owner: "person_alex",
+  });
+
+  await user.click(screen.getByRole("button", { name: "Lançamentos" }));
+  const row = screen.getByRole("row", { name: /Padaria à vista/ });
+  expect(within(row).getByText("Alex")).toBeVisible();
+  await user.click(
+    within(row).getByRole("button", { name: "Editar Padaria à vista" }),
+  );
+  expect(screen.getByLabelText("Responsável")).toHaveValue("person_alex");
+  await user.selectOptions(screen.getByLabelText("Responsável"), "mother");
+  await user.click(screen.getByRole("button", { name: "Salvar lançamento" }));
+  expect(occurrences(read(), "2026-11")[0]).toMatchObject({ owner: "mother" });
+  expect(within(row).getByText("Minha mãe")).toBeVisible();
+});
 it("cadastra dez parcelas da mãe começando em dezembro e mostra janeiro com o mesmo responsável", async () => {
   const { persistence, read } = persisted(createEmptyState("2026-11"));
   const user = userEvent.setup();
