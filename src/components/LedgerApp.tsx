@@ -357,9 +357,17 @@ function DeleteMovement({ row, write, busy, close }: { row: Movement; write: Wri
   </Modal>;
 }
 
-function MovementList({ rows, ledger, decide, disabled, today = financialDate(), readOnly, write, onEditDate, onDelete }: {
+function installmentDue(row: Movement) {
+  return row.kind === "purchase" && row.installment ? row.due : undefined;
+}
+
+function statementDate(row: Movement) {
+  return installmentDue(row) ?? row.date;
+}
+
+function MovementList({ rows, ledger, decide, disabled, today = financialDate(), readOnly, write, onEditDate, onDelete, showInstallmentDue }: {
   rows: Movement[]; ledger: Ledger; decide: Decide; disabled: boolean; today?: string; readOnly?: boolean;
-  write?: Write; onEditDate?: (row: Movement) => void; onDelete?: (row: Movement) => void;
+  write?: Write; onEditDate?: (row: Movement) => void; onDelete?: (row: Movement) => void; showInstallmentDue?: boolean;
 }) {
   if (!rows.length) return <p>Nenhuma movimentação.</p>;
   const people = peopleOptions(ledger);
@@ -367,7 +375,8 @@ function MovementList({ rows, ledger, decide, disabled, today = financialDate(),
   const cardIds = new Set(ledger.instruments.filter((item) => item.kind === "card").map((item) => item.id));
   return <ul className="ledger-movements">{rows.map((row) => <li key={row.id}>
     <div className="ledger-row-title">
-      <span><strong>{row.description}</strong><small>{dateLabel(row.date)} · {ledger.instruments.find((item) => item.id === row.instrumentId)?.name}
+      <span><strong>{row.description}</strong><small>{showInstallmentDue && installmentDue(row) ? "Vencimento " : ""}
+        {dateLabel(showInstallmentDue ? statementDate(row) : row.date)} · {ledger.instruments.find((item) => item.id === row.instrumentId)?.name}
         {row.installment ? ` · Parcela ${row.installment.index}/${row.installment.count}` : ""}
         {cashMode && row.kind === "expense" && row.owner !== "me" &&
           ` · ${people.find((person) => person.value === row.owner)?.label ?? "A identificar"}`}</small></span>
@@ -579,11 +588,11 @@ function Movements({ ledger, decide, disabled, today, write, onDelete }: {
   const all = { value: "", label: "Todos" };
   const cashMode = ledger.pendingCardPurchases !== undefined;
   const rows = ledger.movements.filter((row) => !row.linkedTo &&
-    (review ? !!row.review && row.status !== "cancelled" : row.date.startsWith(period)) &&
+    (review ? !!row.review && row.status !== "cancelled" : statementDate(row).startsWith(period)) &&
     (!person || row.owner === person) && (!instrument || row.instrumentId === instrument || row.toInstrumentId === instrument) &&
     (!kind || (cashMode ? cashMovementType(row) : row.kind) === kind) &&
     (!category || row.category === category) && (!status || row.status === status))
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort((a, b) => statementDate(b).localeCompare(statementDate(a)));
   const categories = [...new Set(ledger.movements.flatMap((row) => row.category ? [row.category] : []))].sort();
   return <>
     <MonthNavigation month={review ? "" : period}
@@ -601,10 +610,11 @@ function Movements({ ledger, decide, disabled, today, write, onDelete }: {
           data={[all, ...Object.entries(statusName).map(([value, label]) => ({ value, label }))]} />
       </div>
       <Checkbox className="ledger-review-toggle" label="Mostrar conciliações pendentes de qualquer período" checked={review} onChange={(event) => setReview(event.currentTarget.checked)} />
-      <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write} onDelete={onDelete}
+      <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write} onDelete={onDelete} showInstallmentDue
         onEditDate={(row) => setEditing(row.seriesId ? ledger.movements.find((item) => item.id === row.seriesId) ?? null : row)} />
       {rows.length > limit && <Button variant="light" onClick={() => setLimit(limit + 30)}>Ver mais movimentações</Button>}
-      {editing && <EditMovementDate row={editing} write={write} close={() => setEditing(null)} saved={(date) => changePeriod(monthOf(date))} />}
+      {editing && <EditMovementDate row={editing} write={write} close={() => setEditing(null)}
+        saved={(date) => changePeriod(monthOf(installmentDue(editing) ?? date))} />}
     </section>
   </>;
 }

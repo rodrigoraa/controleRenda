@@ -231,6 +231,40 @@ it("isola a API v2 por conta autenticada e registra compra parcelada sem integra
   }
 });
 
+it("registra uma compra recorrente em faturas mensais e rejeita recorrência com parcelas", async () => {
+  const { id } = await user();
+  const token = "r".repeat(43);
+  const origin = "https://controle.example.test";
+  await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", [tokenHash(token), id]);
+  const app = await createServer({
+    NODE_ENV: "test", LOG_LEVEL: "silent", APP_ORIGIN: origin, DATABASE_URL: process.env.TEST_DATABASE_URL!,
+    PORT: 3000, HOST: "127.0.0.1", TRUST_PROXY: "false",
+  }, pool, undefined, repo);
+  const headers = { cookie: `cr_session=${token}`, "x-controle-account": id, origin };
+  try {
+    const cardId = "recurring-card";
+    await repo.addInstrument(id, { id: cardId, kind: "card", name: "Cartão", included: true, closingDay: 25, dueDay: 31 });
+    const payload = { id: randomUUID(), description: "Assinatura", kind: "purchase", paymentMethod: "credit",
+      instrumentId: cardId, amount: 5_299, date: "2027-01-28", owner: "mother", repeat: { every: 1, until: "2027-03-28" } };
+    const register = (count: number) => app.inject({ method: "POST", url: "/api/ledger/movements", headers,
+      payload: { ...payload, count } });
+    expect((await register(2)).statusCode).toBe(409);
+    expect((await register(1)).statusCode).toBe(204);
+    expect((await register(1)).statusCode).toBe(204);
+    const ledger = await repo.read(id, date);
+    expect(ledger.movements.map(({ date, due, amount, owner, installment }) => ({ date, due, amount, owner, installment }))).toEqual([
+      { date: "2027-01-28", due: "2027-02-28", amount: 5_299, owner: "mother", installment: undefined },
+      { date: "2027-02-28", due: "2027-03-31", amount: 5_299, owner: "mother", installment: undefined },
+      { date: "2027-03-28", due: "2027-04-30", amount: 5_299, owner: "mother", installment: undefined },
+    ]);
+    expect(calculateLedger(ledger, date).bills.map((bill) => bill.total)).toEqual([5_299, 5_299, 5_299]);
+    await repo.remove(id, date, ledger.movements[1].id, "single");
+    expect((await repo.read(id, date)).movements).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
 it("exclui uma recorrência manual e protege a recorrência conciliada com o banco", async () => {
   const { id, email } = await user();
   const today = "2027-02-10";

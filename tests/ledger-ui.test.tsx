@@ -2,8 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { render, screen, within } from "./render";
 import { LedgerApp } from "../src/components/LedgerApp";
-import { addMonths, localDate, monthLabel, monthOf } from "../src/lib/finance";
-import { financialDate, type Ledger } from "../src/lib/ledger";
+import { addMonths, dateLabel, localDate, monthLabel, monthOf } from "../src/lib/finance";
+import { financialDate, installmentSchedule, type Ledger } from "../src/lib/ledger";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -98,6 +98,49 @@ it("percorre meses passados e futuros em Movimentações com o mesmo seletor do 
   expect(navigator.getByRole("button", { name: "Mês anterior" })).toBeDisabled();
   await user.click(screen.getByRole("checkbox", { name: /conciliações pendentes de qualquer período/ }));
   expect(screen.getByText("Despesa futura")).toBeVisible();
+});
+
+it("mostra cada parcela no extrato do mês em que vence, mesmo com a mesma data de compra", async () => {
+  const month = monthOf(financialDate());
+  const purchasedOn = `${month}-05`;
+  const installments = installmentSchedule(26_184, 3, `${month}-10`, 10);
+  const ledger: Ledger = {
+    instruments: [{ id: "card", kind: "card", name: "Gold", included: true }],
+    bills: [], pendingCardPurchases: [],
+    movements: installments.map((part) => ({ ...part, id: `purchase:${part.installment.index}`,
+      group: "purchase", instrumentId: "card", description: "Compra parcelada", date: purchasedOn,
+      kind: "purchase", origin: "manual", owner: "me", status: "posted" })),
+  };
+  const corrected = `${month}-06`;
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      expect(path).toBe("/api/ledger/movements/purchase%3A3/date");
+      expect(JSON.parse(String(init.body))).toEqual({ date: corrected, expectedDate: purchasedOn });
+      ledger.movements = ledger.movements.map((row) => ({ ...row, date: corrected }));
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(ledger);
+  }));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Novo lançamento" });
+  await user.click(screen.getByRole("button", { name: "Movimentações" }));
+  for (const { due, installment } of installments) {
+    if (installment.index > 1) await user.click(screen.getByRole("button", { name: "Próximo mês" }));
+    const row = screen.getByText("Compra parcelada").closest("li");
+    expect(row).toHaveTextContent(`Vencimento ${dateLabel(due)} · Gold · Parcela ${installment.index}/3`);
+    expect(row).toHaveTextContent(/R\$\s87,28/);
+  }
+  await user.click(screen.getByRole("button", { name: /Editar data de Compra parcelada/ }));
+  const dialog = within(screen.getByRole("dialog", { name: "Editar data" }));
+  const date = dialog.getByLabelText(/Data do lançamento/);
+  expect(date).toHaveValue(purchasedOn);
+  await user.clear(date);
+  await user.type(date, corrected);
+  await user.click(dialog.getByRole("button", { name: "Salvar data" }));
+  await screen.findByText("Alteração salva.");
+  expect(screen.getByRole("heading", { name: monthLabel(addMonths(month, 2)) })).toBeVisible();
+  expect(screen.getByText(/Parcela 3\/3/)).toBeVisible();
 });
 
 it("edita a data inicial da série a partir de uma ocorrência e abre o novo período", async () => {

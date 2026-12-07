@@ -53,10 +53,12 @@ function FinancialForm({ children, title, submit, close, action = "Salvar" }: {
     }
   }
   return <Modal title={title} onClose={() => { if (!busy) close(); }}>
-    <form className="ledger-form" onSubmit={onSubmit}>
+    <form className="cr-form" onSubmit={onSubmit} aria-busy={busy}>
       {children}
       {error && <Alert color="red" role="alert">{error}</Alert>}
-      <Button type="submit" loading={busy}>{action}</Button>
+      <footer className="cr-form-footer">
+        <Button type="submit" fullWidth loading={busy}>{action}</Button>
+      </footer>
     </form>
   </Modal>;
 }
@@ -94,18 +96,21 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
   const [savingPerson, setSavingPerson] = useState(false);
   const [personError, setPersonError] = useState("");
   const [repeat, setRepeat] = useState(false);
-  const date = financialDate();
+  const [creditRepeat, setCreditRepeat] = useState(false);
+  const [date, setDate] = useState(financialDate);
   const kind = cashMode && type === "expense" && method !== "debit"
     ? method === "bill-payment" ? "bill-payment" : "purchase"
     : type;
   const purchase = kind === "purchase";
   const credit = purchase && method === "credit";
+  const recurringCredit = credit && creditRepeat;
+  const installmentPurchase = credit && !recurringCredit;
   const repayment = kind === "reimbursement";
   const hasOwner = purchase || kind === "expense" || repayment;
   const payment = kind === "bill-payment";
   const transfer = kind === "transfer";
-  const perInstallment = credit && amountMode === "installment";
-  const count = credit ? Number(countInput) : 1;
+  const perInstallment = installmentPurchase && amountMode === "installment";
+  const count = installmentPurchase ? Number(countInput) : 1;
   const enteredAmount = parseMoney(perInstallment ? installmentInput : totalInput);
   const total = enteredAmount === null ? null : enteredAmount * (perInstallment ? count : 1);
   const accounts = ledger.instruments.filter((item) => item.kind === "account" && !item.replacementId);
@@ -113,6 +118,11 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
   const sources = credit ? cards : accounts;
   const source = sources.find((item) => item.id === selected) ?? sources[0];
   const mayRepeat = kind === "income" || kind === "expense";
+  const defaultDue = credit && source && date ? firstDue(source, date) : undefined;
+  const recurrenceFields = <>
+    <TextInput type="number" min={1} max={12} name="frequency" label="Repetir a cada quantos meses?" defaultValue={1} required />
+    <TextInput name="until" type="date" label="Data de encerramento" min={date} />
+  </>;
   async function addPerson() {
     if (savingPerson || !newPerson.trim()) return;
     setPersonError("");
@@ -150,7 +160,7 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       ...(values.notes && { notes: values.notes }),
       ...(credit && { count }),
       planned: values.planned === "on",
-      ...(mayRepeat && repeat && {
+      ...((recurringCredit || (mayRepeat && repeat)) && {
         repeat: { every: Number(values.frequency), ...(values.until && { until: values.until }) },
       }),
     });
@@ -168,14 +178,18 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
         { value: "bill-payment", label: "Pagamento de fatura" }]
       : [{ value: "debit", label: "Débito" }, { value: "pix", label: "Pix" },
         { value: "cash", label: "Dinheiro" }, { value: "credit", label: "Crédito" }]} />}
-    {credit && <>
+    {credit && <Checkbox label="Compra recorrente" checked={creditRepeat}
+      onChange={(event) => setCreditRepeat(event.currentTarget.checked)} />}
+    {recurringCredit && recurrenceFields}
+    {installmentPurchase && <>
       <TextInput label="Parcelas" type="number" min={1} max={120} value={countInput}
         onChange={(event) => setCountInput(event.currentTarget.value)} required />
       <NativeSelect label="Como informar o valor" value={amountMode}
         onChange={(event) => setAmountMode(event.currentTarget.value === "installment" ? "installment" : "total")}
         data={[{ value: "total", label: "Valor total da compra" }, { value: "installment", label: "Valor de cada parcela" }]} />
     </>}
-    <TextInput label={perInstallment ? "Valor de cada parcela (R$)" : credit ? "Valor total da compra (R$)" : "Valor (R$)"}
+    <TextInput label={recurringCredit ? "Valor de cada cobrança (R$)" : perInstallment
+      ? "Valor de cada parcela (R$)" : credit ? "Valor total da compra (R$)" : "Valor (R$)"}
       inputMode="decimal" placeholder="0,00" value={perInstallment ? installmentInput : totalInput}
       onChange={(event) => (perInstallment ? setInstallmentInput : setTotalInput)(event.currentTarget.value)} required />
     {perInstallment && total !== null && total > 0 && total <= MAX_AMOUNT_CENTS &&
@@ -200,22 +214,19 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       {personError && <Alert color="red">{personError}</Alert>}
     </>}
     {payment && <TextInput label="Vencimento da fatura" name="due" type="date" required />}
-    {credit && !firstDue(source ?? { id: "", name: "", kind: "card", included: true }, date) &&
-      <TextInput label="Vencimento da primeira fatura" name="due" type="date" required />}
-    <TextInput label="Data" name="date" type="date" defaultValue={date} required />
+    <TextInput label={recurringCredit ? "Data da primeira compra" : "Data"} name="date" type="date"
+      value={date} onChange={(event) => setDate(event.currentTarget.value)} required />
+    {credit && !defaultDue && <TextInput label="Vencimento da primeira fatura" name="due" type="date" min={date} required />}
     {(!purchase && !payment && !transfer) && <Checkbox name="planned" label="Ainda não foi pago ou recebido" />}
-    <details>
+    <details className="ledger-review">
       <summary>Mais opções</summary>
       <div className="ledger-form">
         <TextInput name="category" label="Categoria" maxLength={50} />
         <TextInput name="notes" label="Observações" maxLength={500} />
-        {credit && source && firstDue(source, date) && <TextInput label="Vencimento da primeira fatura" name="due" type="date" />}
+        {defaultDue && <TextInput label="Vencimento da primeira fatura" name="due" type="date" min={date} />}
         {mayRepeat && <>
           <Checkbox label="Repetir lançamento" checked={repeat} onChange={(event) => setRepeat(event.currentTarget.checked)} />
-          {repeat && <>
-            <TextInput type="number" min={1} max={12} name="frequency" label="Repetir a cada quantos meses?" defaultValue={1} required />
-            <TextInput name="until" type="date" label="Data de encerramento" />
-          </>}
+          {repeat && recurrenceFields}
         </>}
       </div>
     </details>

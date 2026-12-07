@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { render, screen, waitFor, within } from "./render";
+import { fireEvent, render, screen, waitFor, within } from "./render";
 import { LedgerApp } from "../src/components/LedgerApp";
 import type { Ledger } from "../src/lib/ledger";
 
@@ -67,5 +67,28 @@ it("seleciona a pessoa cadastrada no formulário e a salva como responsável pel
   await screen.findByText("Alteração salva.");
   expect(save).toHaveBeenCalledWith(expect.objectContaining({
     kind: "expense", description: "Mercado", amount: 1_590, owner: "person_cadastrada", instrumentId: "cash",
+  }));
+});
+
+it("registra assinatura com o valor integral de cada cobrança no cartão", async () => {
+  const { user, form, save } = await openMovementForm();
+  await user.type(form.getByLabelText(/Descrição/), "Assinatura");
+  await user.selectOptions(form.getByLabelText("Forma de pagamento"), "credit");
+  const count = form.getByRole("spinbutton", { name: /Parcelas/ });
+  await user.clear(count);
+  await user.type(count, "5");
+  await user.click(form.getByRole("checkbox", { name: "Compra recorrente" }));
+  expect(form.queryByRole("spinbutton", { name: /Parcelas/ })).not.toBeInTheDocument();
+  expect(form.queryByLabelText("Como informar o valor")).not.toBeInTheDocument();
+  await user.selectOptions(form.getByLabelText("Responsável"), "person_ana");
+  await user.type(form.getByRole("textbox", { name: /Valor de cada cobrança/ }), "29,99");
+  fireEvent.change(form.getByLabelText(/Data da primeira compra/), { target: { value: "2026-12-07" } });
+  fireEvent.change(form.getByLabelText("Data de encerramento"), { target: { value: "2027-04-07" } });
+  await user.click(form.getByRole("button", { name: "Salvar lançamento" }));
+  await screen.findByText("Alteração salva.");
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    kind: "purchase", description: "Assinatura", amount: 2_999, count: 1,
+    date: "2026-12-07", instrumentId: "card", paymentMethod: "credit", owner: "person_ana",
+    repeat: { every: 1, until: "2027-04-07" },
   }));
 });

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { dateInMonth, monthOf } from "../src/lib/finance";
 import { financialDate, firstDue, installmentSchedule, type Ledger, type Movement } from "../src/lib/ledger";
 import type { Owner } from "../src/lib/types";
 import { LedgerRepository } from "./ledger-repository";
@@ -105,17 +106,23 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     const instrument = ledger.instruments.find((item) => item.id === input.instrumentId);
     if (!instrument) throw new NotFoundError("Conta ou cartão indisponível.");
     const card = instrument.kind === "card";
+    const canRepeat = input.kind === "income" || input.kind === "expense" || (card && input.kind === "purchase");
     if (card && input.kind !== "purchase" ||
         (!card && count > 1) || count > input.amount ||
         (input.paymentMethod && (input.paymentMethod === "credit") !== card) ||
         (input.kind === "transfer" && (!input.toInstrumentId || input.toInstrumentId === input.instrumentId)) ||
         (input.kind === "reimbursement" && ["me", "unknown"].includes(input.owner)) ||
         (input.kind === "bill-payment" && (!input.cardId || (!input.due && !input.billId))) ||
-        (input.repeat && (!["expense", "income"].includes(input.kind) || (input.repeat.until && input.repeat.until < input.date))) ||
+        (input.repeat && (!canRepeat || count !== 1 || (input.repeat.until && input.repeat.until < input.date))) ||
         (input.billId && !ledger.bills.some((bill) => bill.id === input.billId && bill.cardId === (input.cardId ?? instrument.id))))
       throw new ConflictError("Confira o tipo, participantes, fatura e datas da movimentação.");
     const due = input.due ?? (card ? firstDue(instrument, input.date) : undefined);
     if (card && (!due || due < input.date)) throw new ConflictError("Informe o vencimento da primeira fatura.");
+    const recurringDueDay = card && input.repeat && due
+      ? instrument.dueDay && dateInMonth(monthOf(due), instrument.dueDay) === due
+        ? instrument.dueDay
+        : Number(due.slice(-2))
+      : undefined;
     const schedule = due ? installmentSchedule(input.amount, count, due, instrument.dueDay ?? Number(due.slice(-2)))
       : [{ amount: input.amount, due: undefined, installment: undefined }];
     const rows: Movement[] = schedule.map((part, index) => ({
@@ -123,6 +130,7 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
       status: planned || input.date > today() ? "planned" : "posted",
       recordedAt: new Date().toISOString(),
       ...(part.due && { due: part.due }),
+      ...(input.repeat && recurringDueDay && { repeat: { ...input.repeat, dueDay: recurringDueDay } }),
       ...(card && !input.due && !instrument.closingDay && { estimatedDue: true }),
       ...(count > 1 && { id: `${input.id}:${index + 1}`, group: input.id, installment: part.installment }),
     }));

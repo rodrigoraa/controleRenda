@@ -52,7 +52,7 @@ export type Movement = {
   linkedTo?: string;
   confirmedSeparate?: boolean;
   refundOf?: string;
-  repeat?: { every: number; until?: string };
+  repeat?: { every: number; until?: string; dueDay?: number };
   seriesId?: string;
   originalSeriesDate?: string;
   scheduledOn?: string;
@@ -153,13 +153,19 @@ export function expandMovements(rows: Movement[], through: string) {
     const { every, until } = row.repeat;
     const anchor = row.scheduledOn ?? row.date;
     const original = row.originalSeriesDate ?? anchor;
+    const firstBillDue = row.kind === "purchase" ? row.due : undefined;
+    const dueDay = row.repeat.dueDay ?? Number(firstBillDue?.slice(-2));
     for (let n = every; n > 0 && n < 1_200; n += every) {
       const date = dateInMonth(addMonths(monthOf(anchor), n), Number(anchor.slice(-2)));
       const originalDate = dateInMonth(addMonths(monthOf(original), n), Number(original.slice(-2)));
       if (date > through || (until && originalDate > until)) break;
       // Decisions and bank links belong to the same occurrence after a date correction.
       const id = `${row.id}:${originalDate}`;
-      if (!present.has(id)) repeats.push({ ...row, id, date, status: "planned", repeat: undefined,
+      if (present.has(id)) continue;
+      const shiftedDue = firstBillDue && dateInMonth(addMonths(monthOf(firstBillDue), n), dueDay);
+      const due = shiftedDue && shiftedDue < date ? dateInMonth(addMonths(monthOf(date), 1), dueDay) : shiftedDue;
+      repeats.push({ ...row, id, date, status: "planned", repeat: undefined,
+        ...(due && { due, billId: undefined }),
         scheduledOn: undefined, originalSeriesDate: undefined, seriesId: row.id });
     }
     return repeats;

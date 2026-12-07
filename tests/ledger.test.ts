@@ -149,6 +149,19 @@ describe("controle unificado", () => {
     expect(calculateLedger(ledger, today, 3, true).months.map((month) => month.closing)).toEqual([395_000, 485_000, 475_000]);
   });
 
+  it("inclui o valor integral da compra recorrente uma vez em cada fatura", () => {
+    const subscription = purchase({ id: "subscription", instrumentId: card.id, owner: "mother", amount: 4_299,
+      date: "2026-12-05", due: "2026-12-31", billId: "first-statement", repeat: { every: 1, until: "2027-02-05" } });
+    const ledger = { ...base, pendingCardPurchases: [], movements: [subscription] };
+    const data = calculateLedger(ledger, today, 6);
+    expect(data.bills.map(({ due, total, rows }) => ({ due, total, count: rows.length }))).toEqual([
+      { due: "2026-12-31", total: 4_299, count: 1 },
+      { due: "2027-01-31", total: 4_299, count: 1 },
+      { due: "2027-02-28", total: 4_299, count: 1 },
+    ]);
+    expect(data.months.map((month) => month.outflows)).toEqual([4_299, 4_299, 4_299, 0, 0, 0]);
+  });
+
   it("mantém pendência bancária com data futura na previsão e evita repetir bloqueio no saldo de referência", () => {
     const ledger: Ledger = { ...base,
       instruments: [{ ...cash, institution: "nubank", balance: 240_000, balanceOn: today, sync: "ready" }],
