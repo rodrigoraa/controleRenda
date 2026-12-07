@@ -162,12 +162,19 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           </Alert>}
         {page === "home" && projected && <>
           <section className="ledger-panel ledger-balance" aria-labelledby="ledger-balance-title">
-            <h2 id="ledger-balance-title">Saldo disponível hoje</h2>
-            <strong className="ledger-balance-amount">{formatAmount(overview.available)}</strong>
-            {overview.accounts.length > 0 && <details className="ledger-disclosure ledger-balance-accounts">
-              <summary>Ver saldos por conta</summary>
-              <AccountList accounts={overview.accounts} />
-            </details>}
+            <h2 id="ledger-balance-title">{currentMonthSelected
+              ? "Saldo disponível hoje" : `Saldo previsto no fim de ${monthLabel(projected.month)}`}</h2>
+            <strong className="ledger-balance-amount">{formatAmount(currentMonthSelected ? overview.available : projected.closing)}</strong>
+            {currentMonthSelected ? overview.accounts.length > 0 &&
+              <details className="ledger-disclosure ledger-balance-accounts">
+                <summary>Ver saldos por conta</summary>
+                <AccountList accounts={overview.accounts} />
+              </details>
+              : <details className="ledger-disclosure ledger-balance-accounts" key={projected.month}>
+                <summary>Ver cálculo da previsão</summary>
+                <p>Saldo inicial · {formatAmount(projected.opening)}</p>
+                <ProjectionItems month={projected} />
+              </details>}
           </section>
           <section aria-labelledby="ledger-selected-month">
             {monthNavigation}
@@ -195,9 +202,9 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
                   <MovementList rows={row.items} ledger={ledger} decide={decide} disabled={saving} readOnly />
                 </details>)}
               </Metric>)}
-              <Metric label="Saldo previsto no fim do mês" amount={projected.closing}>
+              {currentMonthSelected && <Metric label="Saldo previsto no fim do mês" amount={projected.closing}>
                 <ProjectionItems month={projected} />
-              </Metric>
+              </Metric>}
             </div>
           </section>
           <div className="ledger-columns">

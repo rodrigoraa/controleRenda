@@ -115,7 +115,7 @@
 .ledger-month-nav { display: flex; gap: 4px; }
 .ledger-month-nav button { border: 1px solid var(--cr-border); background: var(--cr-surface); }
 .ledger-month-nav button:disabled { opacity: .5; cursor: default; background: var(--cr-surface); }
-.ledger-metrics-projected { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ledger-metrics-projected { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ledger-panel p { margin: .5rem 0 1rem; color: var(--cr-muted); }
 .ledger-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .ledger-cards {

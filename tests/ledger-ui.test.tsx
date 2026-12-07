@@ -8,13 +8,16 @@ import { financialDate, installmentSchedule, type Ledger } from "../src/lib/ledg
 afterEach(() => vi.unstubAllGlobals());
 
 it("navega por mês e exibe apenas as receitas e despesas previstas do período", async () => {
-  const month = monthOf(financialDate());
+  const today = financialDate();
+  const month = monthOf(today);
   const next = addMonths(month, 1);
   const following = addMonths(month, 2);
   const ledger: Ledger = {
     instruments: [{ id: "cash", kind: "account", name: "Conta", included: true, balance: 100_000 }],
     bills: [], pendingCardPurchases: [],
     movements: [
+      { id: "current-expense", instrumentId: "cash", kind: "expense", owner: "me", status: "planned",
+        description: "Conta do mês atual", amount: 10_000, date: today },
       { id: "income", instrumentId: "cash", kind: "income", owner: "me", status: "planned",
         description: "Salário", amount: 80_000, date: `${next}-06`, repeat: { every: 1 } },
       { id: "rent", instrumentId: "cash", kind: "expense", owner: "me", status: "planned",
@@ -29,10 +32,15 @@ it("navega por mês e exibe apenas as receitas e despesas previstas do período"
   const previous = await screen.findByRole("button", { name: "Mês anterior" });
   const forward = screen.getByRole("button", { name: "Próximo mês" });
   expect(previous).toBeDisabled();
+  expect(screen.getByRole("region", { name: "Saldo disponível hoje" })).toHaveTextContent(/R\$\s1\.000,00/);
   expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
 
   await user.click(forward);
   expect(screen.getByRole("heading", { name: monthLabel(next) })).toBeVisible();
+  const balance = screen.getByRole("region", { name: `Saldo previsto no fim de ${monthLabel(next)}` });
+  expect(balance).toHaveTextContent(/R\$\s1\.450,00/);
+  await user.click(within(balance).getByText("Ver cálculo da previsão"));
+  expect(within(balance).getByText(/Saldo inicial/)).toHaveTextContent(/R\$\s900,00/);
   const income = screen.getByText("Receitas previstas").closest("summary")!;
   const expenses = screen.getByText("Despesas previstas").closest("summary")!;
   expect(income).toHaveTextContent(/R\$\s800,00/);
@@ -57,6 +65,7 @@ it("navega por mês e exibe apenas as receitas e despesas previstas do período"
   expect(screen.getByRole("heading", { name: monthLabel(next) })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Início" }));
   await user.click(screen.getByRole("button", { name: "Mês anterior" }));
+  expect(screen.getByRole("region", { name: "Saldo disponível hoje" })).toHaveTextContent(/R\$\s1\.000,00/);
   expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
 });
 
