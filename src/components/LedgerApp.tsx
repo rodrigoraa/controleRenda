@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, NativeSelect, Radio, TextInput } from "@mantin
 import { CalendarDays, ChevronLeft, ChevronRight, CreditCard, House, List, Plus, Settings, Wallet } from "lucide-react";
 import { apiRequest, type AuthUser } from "../lib/api";
 import { bankNames } from "../lib/bank-feed";
-import { dateLabel, money, monthLabel, parseMoney, shortDate } from "../lib/finance";
+import { addMonths, dateLabel, money, monthLabel, monthOf, parseMoney, shortDate } from "../lib/finance";
 import { calculateLedger, canDeleteMovement, canEditMovementDate, financialDate, type Instrument, type Ledger, type Movement } from "../lib/ledger";
 import type { DeleteScope } from "../lib/entry-editing";
 import type { Owner, State } from "../lib/types";
@@ -23,6 +23,22 @@ const tabs = [
 ] as const;
 type View = typeof tabs[number]["id"] | "settings";
 type Overview = ReturnType<typeof calculateLedger>;
+
+function MonthNavigation({ month, previous, next }: { month: string; previous?: () => void; next?: () => void }) {
+  return <div className="ledger-month-heading">
+    <h2 id="ledger-selected-month" aria-live="polite">{month ? monthLabel(month) : "Todos os meses"}</h2>
+    <div className="ledger-month-nav" role="group" aria-label="Navegação por mês">
+      <button className="ledger-icon" type="button" aria-label="Mês anterior" title="Mês anterior"
+        disabled={!previous} onClick={previous}>
+        <ChevronLeft size={20} aria-hidden="true" />
+      </button>
+      <button className="ledger-icon" type="button" aria-label="Próximo mês" title="Próximo mês"
+        disabled={!next} onClick={next}>
+        <ChevronRight size={20} aria-hidden="true" />
+      </button>
+    </div>
+  </div>;
+}
 
 export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
   user: AuthUser; onLogout: () => Promise<void>; legacyBudget?: State | null; persistence?: BudgetPersistence;
@@ -91,19 +107,9 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
   };
   const projected = overview?.months[monthIndex] ?? overview?.months[0];
   const currentMonthSelected = monthIndex === 0;
-  const monthNavigation = projected && overview && <div className="ledger-month-heading">
-    <h2 id="ledger-selected-month" aria-live="polite">{monthLabel(projected.month)}</h2>
-    <div className="ledger-month-nav" role="group" aria-label="Navegação por mês">
-      <button className="ledger-icon" type="button" aria-label="Mês anterior" title="Mês anterior"
-        disabled={currentMonthSelected} onClick={() => setMonthIndex(monthIndex - 1)}>
-        <ChevronLeft size={20} aria-hidden="true" />
-      </button>
-      <button className="ledger-icon" type="button" aria-label="Próximo mês" title="Próximo mês"
-        disabled={monthIndex === overview.months.length - 1} onClick={() => setMonthIndex(monthIndex + 1)}>
-        <ChevronRight size={20} aria-hidden="true" />
-      </button>
-    </div>
-  </div>;
+  const monthNavigation = projected && overview && <MonthNavigation month={projected.month}
+    previous={currentMonthSelected ? undefined : () => setMonthIndex(monthIndex - 1)}
+    next={monthIndex === overview.months.length - 1 ? undefined : () => setMonthIndex(monthIndex + 1)} />;
   const cashMode = ledger?.pendingCardPurchases !== undefined;
   const nav = <nav aria-label="Áreas principais" className="ledger-nav">
     {tabs.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={page === id ? "page" : undefined} onClick={() => go(id)}>
@@ -557,7 +563,7 @@ function Review({ row, ledger, decide, disabled }: { row: Movement; ledger: Ledg
 function Movements({ ledger, decide, disabled, today, write, onDelete }: {
   ledger: Ledger; decide: Decide; disabled: boolean; today: string; write: Write; onDelete: (row: Movement) => void;
 }) {
-  const [period, setPeriod] = useState(today.slice(0, 7));
+  const [period, setPeriod] = useState(monthOf(today));
   const [editing, setEditing] = useState<Movement | null>(null);
   const [person, setPerson] = useState("");
   const [instrument, setInstrument] = useState("");
@@ -566,36 +572,41 @@ function Movements({ ledger, decide, disabled, today, write, onDelete }: {
   const [status, setStatus] = useState("");
   const [review, setReview] = useState(false);
   const [limit, setLimit] = useState(30);
+  const changePeriod = (month: string) => {
+    setPeriod(month);
+    setLimit(30);
+  };
   const all = { value: "", label: "Todos" };
   const cashMode = ledger.pendingCardPurchases !== undefined;
   const rows = ledger.movements.filter((row) => !row.linkedTo &&
-    (review ? !!row.review && row.status !== "cancelled" : !period || row.date.startsWith(period)) &&
+    (review ? !!row.review && row.status !== "cancelled" : row.date.startsWith(period)) &&
     (!person || row.owner === person) && (!instrument || row.instrumentId === instrument || row.toInstrumentId === instrument) &&
     (!kind || (cashMode ? cashMovementType(row) : row.kind) === kind) &&
     (!category || row.category === category) && (!status || row.status === status))
     .sort((a, b) => b.date.localeCompare(a.date));
   const categories = [...new Set(ledger.movements.flatMap((row) => row.category ? [row.category] : []))].sort();
-  return <section className="ledger-panel">
-    <h2>Extrato</h2>
-    <div className="ledger-fields">
-      <TextInput type="month" label="Período" value={period} onChange={(event) => setPeriod(event.currentTarget.value)} />
-      <NativeSelect label="Pessoa" value={person} onChange={(event) => setPerson(event.currentTarget.value)} data={[all, ...peopleOptions(ledger)]} />
-      <NativeSelect label="Conta ou cartão" value={instrument} onChange={(event) => setInstrument(event.currentTarget.value)} data={[all, ...instrumentOptions(ledger.instruments)]} />
-      <NativeSelect label="Tipo" value={kind} onChange={(event) => setKind(event.currentTarget.value)}
-        data={[all, ...(cashMode ? cashMovementTypes : Object.entries(movementName).map(([value, label]) => ({ value, label })))]} />
-      <NativeSelect label="Categoria" value={category} onChange={(event) => setCategory(event.currentTarget.value)} data={[all, ...categories]} />
-      <NativeSelect label="Status" value={status} onChange={(event) => setStatus(event.currentTarget.value)}
-        data={[all, ...Object.entries(statusName).map(([value, label]) => ({ value, label }))]} />
-    </div>
-    <Checkbox className="ledger-review-toggle" label="Mostrar conciliações pendentes de qualquer período" checked={review} onChange={(event) => setReview(event.currentTarget.checked)} />
-    <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write} onDelete={onDelete}
-      onEditDate={(row) => setEditing(row.seriesId ? ledger.movements.find((item) => item.id === row.seriesId) ?? null : row)} />
-    {rows.length > limit && <Button variant="light" onClick={() => setLimit(limit + 30)}>Ver mais movimentações</Button>}
-    {editing && <EditMovementDate row={editing} write={write} close={() => setEditing(null)} saved={(date) => {
-      setPeriod(date.slice(0, 7));
-      setLimit(30);
-    }} />}
-  </section>;
+  return <>
+    <MonthNavigation month={review ? "" : period}
+      previous={review ? undefined : () => changePeriod(addMonths(period, -1))}
+      next={review ? undefined : () => changePeriod(addMonths(period, 1))} />
+    <section className="ledger-panel">
+      <h2>Extrato</h2>
+      <div className="ledger-fields">
+        <NativeSelect label="Pessoa" value={person} onChange={(event) => setPerson(event.currentTarget.value)} data={[all, ...peopleOptions(ledger)]} />
+        <NativeSelect label="Conta ou cartão" value={instrument} onChange={(event) => setInstrument(event.currentTarget.value)} data={[all, ...instrumentOptions(ledger.instruments)]} />
+        <NativeSelect label="Tipo" value={kind} onChange={(event) => setKind(event.currentTarget.value)}
+          data={[all, ...(cashMode ? cashMovementTypes : Object.entries(movementName).map(([value, label]) => ({ value, label })))]} />
+        <NativeSelect label="Categoria" value={category} onChange={(event) => setCategory(event.currentTarget.value)} data={[all, ...categories]} />
+        <NativeSelect label="Status" value={status} onChange={(event) => setStatus(event.currentTarget.value)}
+          data={[all, ...Object.entries(statusName).map(([value, label]) => ({ value, label }))]} />
+      </div>
+      <Checkbox className="ledger-review-toggle" label="Mostrar conciliações pendentes de qualquer período" checked={review} onChange={(event) => setReview(event.currentTarget.checked)} />
+      <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write} onDelete={onDelete}
+        onEditDate={(row) => setEditing(row.seriesId ? ledger.movements.find((item) => item.id === row.seriesId) ?? null : row)} />
+      {rows.length > limit && <Button variant="light" onClick={() => setLimit(limit + 30)}>Ver mais movimentações</Button>}
+      {editing && <EditMovementDate row={editing} write={write} close={() => setEditing(null)} saved={(date) => changePeriod(monthOf(date))} />}
+    </section>
+  </>;
 }
 
 function Cards({ ledger, overview, decide, disabled, today, write, onDelete }: {

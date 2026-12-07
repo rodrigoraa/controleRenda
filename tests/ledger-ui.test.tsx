@@ -60,6 +60,46 @@ it("navega por mês e exibe apenas as receitas e despesas previstas do período"
   expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
 });
 
+it("percorre meses passados e futuros em Movimentações com o mesmo seletor do Início", async () => {
+  const month = monthOf(financialDate());
+  const previous = addMonths(month, -1);
+  const next = addMonths(month, 1);
+  const ledger: Ledger = {
+    instruments: [{ id: "cash", kind: "account", name: "Conta", included: true }],
+    bills: [], pendingCardPurchases: [],
+    movements: [
+      { id: "past", instrumentId: "cash", date: `${previous}-05`, kind: "expense", description: "Despesa anterior",
+        amount: 100, owner: "me", status: "posted" },
+      { id: "present", instrumentId: "cash", date: `${month}-05`, kind: "expense", description: "Despesa atual",
+        amount: 200, owner: "me", status: "posted" },
+      { id: "future", instrumentId: "cash", date: `${next}-05`, kind: "expense", description: "Despesa futura",
+        amount: 300, owner: "me", status: "planned" },
+    ],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await screen.findByRole("group", { name: "Navegação por mês" });
+  await user.click(screen.getByRole("button", { name: "Movimentações" }));
+  const navigator = within(screen.getByRole("group", { name: "Navegação por mês" }));
+  expect(screen.queryByLabelText("Período", { exact: true })).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Tipo", { exact: true }), "expense");
+  expect(screen.getByText("Despesa atual")).toBeVisible();
+  await user.click(navigator.getByRole("button", { name: "Mês anterior" }));
+  expect(screen.getByRole("heading", { name: monthLabel(previous) })).toBeVisible();
+  expect(screen.getByText("Despesa anterior")).toBeVisible();
+  expect(screen.queryByText("Despesa atual")).not.toBeInTheDocument();
+  await user.click(navigator.getByRole("button", { name: "Próximo mês" }));
+  await user.click(navigator.getByRole("button", { name: "Próximo mês" }));
+  expect(screen.getByRole("heading", { name: monthLabel(next) })).toBeVisible();
+  expect(screen.getByLabelText("Tipo", { exact: true })).toHaveValue("expense");
+  expect(screen.getByText("Despesa futura")).toBeVisible();
+  await user.click(screen.getByRole("checkbox", { name: /conciliações pendentes de qualquer período/ }));
+  expect(navigator.getByRole("button", { name: "Mês anterior" })).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /conciliações pendentes de qualquer período/ }));
+  expect(screen.getByText("Despesa futura")).toBeVisible();
+});
+
 it("edita a data inicial da série a partir de uma ocorrência e abre o novo período", async () => {
   const month = monthOf(localDate());
   const original = `${addMonths(month, -1)}-12`;
@@ -96,7 +136,7 @@ it("edita a data inicial da série a partir de uma ocorrência e abre o novo per
   await user.type(input, corrected);
   await user.click(dialog.getByRole("button", { name: "Salvar data" }));
   await screen.findByText("Aluguel", { selector: ".ledger-row-title strong" });
-  expect(screen.getByLabelText("Período")).toHaveValue(corrected.slice(0, 7));
+  expect(screen.getByRole("heading", { name: monthLabel(corrected.slice(0, 7)) })).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
