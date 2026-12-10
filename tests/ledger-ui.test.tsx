@@ -69,6 +69,43 @@ it("navega por mês e exibe apenas as receitas e despesas previstas do período"
   expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
 });
 
+it("soma no Início os gastos manuais do mês por vencimento no crédito e por data à vista", async () => {
+  const today = financialDate();
+  const next = addMonths(monthOf(today), 1);
+  const ledger: Ledger = {
+    instruments: [
+      { id: "cash", kind: "account", name: "Conta", included: true, balance: 100_000 },
+      { id: "card", kind: "card", name: "Cartão", included: true },
+    ],
+    bills: [], pendingCardPurchases: [],
+    movements: [
+      { id: "credit", origin: "manual", instrumentId: "card", kind: "purchase", owner: "me", status: "posted",
+        description: "Compra para a próxima fatura", amount: 3_450, date: today, due: `${next}-10` },
+      { id: "recurring", origin: "manual", instrumentId: "cash", kind: "expense", owner: "me", status: "posted",
+        description: "Despesa recorrente", amount: 2_525, date: today, repeat: { every: 1 } },
+      { id: "legacy:expense", origin: "legacy", instrumentId: "cash", kind: "expense", owner: "me", status: "planned",
+        description: "Despesa cadastrada na versão anterior", amount: 1_000, date: `${next}-11` },
+      { id: "bank", origin: "bank", instrumentId: "cash", kind: "purchase", owner: "me", status: "posted",
+        description: "Compra importada", amount: 7_000, date: today },
+      { id: "cancelled", origin: "manual", instrumentId: "cash", kind: "expense", owner: "me", status: "cancelled",
+        description: "Despesa cancelada", amount: 5_000, date: today },
+      { id: "payment", origin: "manual", instrumentId: "cash", cardId: "card", kind: "bill-payment", owner: "me",
+        status: "planned", description: "Pagamento da fatura", amount: 3_450, date: `${next}-10`, due: `${next}-10` },
+    ],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const totals = within(await screen.findByRole("region", { name: "Gastos manuais do mês" }));
+  expect(totals.getByText("Total").parentElement).toHaveTextContent(/R\$\s25,25/);
+  expect(totals.getByText("Crédito").parentElement).toHaveTextContent(/R\$\s0,00/);
+  expect(totals.getByText("À vista / débito").parentElement).toHaveTextContent(/R\$\s25,25/);
+
+  await userEvent.setup().click(screen.getByRole("button", { name: "Próximo mês" }));
+  expect(totals.getByText("Total").parentElement).toHaveTextContent(/R\$\s69,75/);
+  expect(totals.getByText("Crédito").parentElement).toHaveTextContent(/R\$\s34,50/);
+  expect(totals.getByText("À vista / débito").parentElement).toHaveTextContent(/R\$\s35,25/);
+});
+
 it("percorre meses passados e futuros em Movimentações com o mesmo seletor do Início", async () => {
   const month = monthOf(financialDate());
   const previous = addMonths(month, -1);

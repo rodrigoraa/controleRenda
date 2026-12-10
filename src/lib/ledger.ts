@@ -176,8 +176,20 @@ export function expandMovements(rows: Movement[], through: string) {
 export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 12 = 6, withReimbursements = false) {
   const month = monthOf(today);
   const through = dateInMonth(addMonths(month, horizon - 1), 31);
-  const rows = expandMovements(ledger.movements, through).filter((row) => row.status !== "cancelled" && !row.linkedTo);
+  const activeRows = expandMovements(ledger.movements, through).filter((row) => row.status !== "cancelled");
+  const rows = activeRows.filter((row) => !row.linkedTo);
   const instruments = new Map(ledger.instruments.map((item) => [item.id, item]));
+  const manualExpensesByMonth = new Map<string, { credit: number; cash: number }>();
+  for (const row of activeRows) {
+    const fromManualEntry = row.origin === "manual" || (row.origin === "legacy" && row.id.startsWith("legacy:"));
+    if (!fromManualEntry || (row.kind !== "purchase" && row.kind !== "expense") || row.direction === 1) continue;
+    const credit = instruments.get(row.instrumentId)?.kind === "card";
+    const period = monthOf(credit ? row.due ?? row.date : row.date);
+    const totals = manualExpensesByMonth.get(period) ?? { credit: 0, cash: 0 };
+    if (credit) totals.credit += row.amount;
+    else totals.cash += row.amount;
+    manualExpensesByMonth.set(period, totals);
+  }
   const accounts = ledger.instruments.filter((item) => item.kind === "account").map((account) => balanceFor(account, rows, today));
   const selected = accounts.filter((account) => account.included);
   const selectionRequired = selected.some((account) => account.institution) &&
@@ -287,6 +299,7 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
       }
     }
     return { month: period, opening, closing: running, lowest, lowestOn, items, incomplete,
+      manualExpenses: manualExpensesByMonth.get(period) ?? { credit: 0, cash: 0 },
       inflows: sum(items, (item) => Math.max(0, item.amount)),
       outflows: sum(items, (item) => Math.max(0, -item.amount)) };
   });

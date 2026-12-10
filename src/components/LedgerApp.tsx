@@ -207,6 +207,15 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
               </Metric>}
             </div>
           </section>
+          <section className="ledger-panel" aria-labelledby="ledger-manual-expenses">
+            <h2 id="ledger-manual-expenses">Gastos manuais do mês</h2>
+            <dl className="ledger-results">
+              <div><dt>Total</dt><dd>{money(projected.manualExpenses.credit + projected.manualExpenses.cash)}</dd></div>
+              <div><dt>Crédito</dt><dd>{money(projected.manualExpenses.credit)}</dd></div>
+              <div><dt>À vista / débito</dt><dd>{money(projected.manualExpenses.cash)}</dd></div>
+            </dl>
+            <p>Crédito pelo vencimento da fatura. À vista pela data do lançamento.</p>
+          </section>
           <div className="ledger-columns">
             {ledger.pendingCardPurchases !== undefined ? <CardPurchaseQueue ledger={ledger} write={write} busy={saving} /> :
             <section className="ledger-panel"><h2>Compras a identificar</h2>
