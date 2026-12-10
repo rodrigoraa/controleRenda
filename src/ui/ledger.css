@@ -182,6 +182,24 @@
 .ledger-review { max-width: 500px; background: var(--cr-canvas); border-radius: 9px; padding: 8px 10px; }
 .ledger-review summary, .ledger-form summary, .ledger-bill summary, .ledger-metric summary { cursor: pointer; }
 .ledger-review-toggle { margin: 16px 0; }
+.ledger-movements-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--cr-tint);
+}
+.ledger-movements-total strong {
+  margin-inline-start: auto;
+  color: var(--cr-primary);
+  font-family: var(--cr-display);
+  font-size: 1.2rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .ledger-projection-controls { align-items: end; }
 .ledger-projection-controls .mantine-Checkbox-root { padding-bottom: 10px; }
 .ledger-bill { border-top: 1px solid var(--cr-border); padding: 14px 0; }

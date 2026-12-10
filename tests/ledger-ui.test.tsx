@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { render, screen, within } from "./render";
 import { LedgerApp } from "../src/components/LedgerApp";
 import { addMonths, dateLabel, localDate, monthLabel, monthOf } from "../src/lib/finance";
-import { financialDate, installmentSchedule, type Ledger } from "../src/lib/ledger";
+import { financialDate, installmentSchedule, type Ledger, type Movement } from "../src/lib/ledger";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -144,6 +144,45 @@ it("percorre meses passados e futuros em Movimentações com o mesmo seletor do 
   expect(navigator.getByRole("button", { name: "Mês anterior" })).toBeDisabled();
   await user.click(screen.getByRole("checkbox", { name: /conciliações pendentes de qualquer período/ }));
   expect(screen.getByText("Despesa futura")).toBeVisible();
+});
+
+it("soma todos os resultados do extrato antes de limitar a lista e recalcula ao filtrar", async () => {
+  const month = monthOf(financialDate());
+  const ledger: Ledger = {
+    instruments: [{ id: "cash", kind: "account", name: "Conta", included: true }],
+    bills: [], pendingCardPurchases: [],
+    movements: [
+      ...Array.from({ length: 31 }, (_, index): Movement => ({
+        id: `expense-${index}`, instrumentId: "cash", date: `${month}-05`, kind: "expense",
+        description: `Despesa ${index + 1}`, amount: 101, owner: "me", status: "posted",
+      })),
+      { id: "income", instrumentId: "cash", date: `${month}-06`, kind: "income", description: "Receita",
+        amount: 220, owner: "me", status: "posted" },
+      { id: "past", instrumentId: "cash", date: `${addMonths(month, -1)}-05`, kind: "expense",
+        description: "Despesa em conciliação", amount: 9_900, owner: "me", status: "posted", review: "match" },
+    ],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await screen.findByRole("group", { name: "Navegação por mês" });
+  await user.click(screen.getByRole("button", { name: "Movimentações" }));
+
+  const total = screen.getByRole("status");
+  expect(within(total).getByText("Total dos resultados")).toBeVisible();
+  expect(total).toHaveTextContent(/R\$\s33,51/);
+  await user.selectOptions(screen.getByLabelText("Tipo", { exact: true }), "expense");
+  expect(total).toHaveTextContent(/R\$\s31,31/);
+  expect(screen.queryByText("Despesa 31")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Ver mais movimentações" }));
+  expect(screen.getByText("Despesa 31")).toBeVisible();
+  expect(total).toHaveTextContent(/R\$\s31,31/);
+
+  await user.click(screen.getByRole("checkbox", { name: /conciliações pendentes de qualquer período/ }));
+  expect(total).toHaveTextContent(/R\$\s99,00/);
+  await user.selectOptions(screen.getByLabelText("Tipo", { exact: true }), "income");
+  expect(screen.getByText("Nenhuma movimentação.")).toBeVisible();
+  expect(total).toHaveTextContent(/R\$\s0,00/);
 });
 
 it("mostra cada parcela no extrato do mês em que vence, mesmo com a mesma data de compra", async () => {

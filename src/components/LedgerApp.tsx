@@ -609,6 +609,7 @@ function Movements({ ledger, decide, disabled, today, write, onDelete }: {
     (!kind || (cashMode ? cashMovementType(row) : row.kind) === kind) &&
     (!category || row.category === category) && (!status || row.status === status))
     .sort((a, b) => statementDate(b).localeCompare(statementDate(a)));
+  const total = rows.reduce((sum, row) => sum + row.amount, 0);
   const categories = [...new Set(ledger.movements.flatMap((row) => row.category ? [row.category] : []))].sort();
   return <>
     <MonthNavigation month={review ? "" : period}
@@ -626,6 +627,10 @@ function Movements({ ledger, decide, disabled, today, write, onDelete }: {
           data={[all, ...Object.entries(statusName).map(([value, label]) => ({ value, label }))]} />
       </div>
       <Checkbox className="ledger-review-toggle" label="Mostrar conciliações pendentes de qualquer período" checked={review} onChange={(event) => setReview(event.currentTarget.checked)} />
+      <div className="ledger-movements-total" role="status" aria-atomic="true">
+        <span>Total dos resultados</span>
+        <strong>{money(total)}</strong>
+      </div>
       <MovementList rows={rows.slice(0, limit)} ledger={ledger} decide={decide} disabled={disabled} today={today} write={write} onDelete={onDelete} showInstallmentDue
         onEditDate={(row) => setEditing(row.seriesId ? ledger.movements.find((item) => item.id === row.seriesId) ?? null : row)} />
       {rows.length > limit && <Button variant="light" onClick={() => setLimit(limit + 30)}>Ver mais movimentações</Button>}
