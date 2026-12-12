@@ -1,13 +1,23 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-file=${1:-}
-[ -n "$file" ] && [ -f "$file" ] || { printf '%s\n' 'Uso: sh scripts/restore-db.sh backups/arquivo.dump' >&2; exit 1; }
+force=false
+file=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --force|-f) force=true ;;
+        *) file=$1 ;;
+    esac
+    shift
+done
+[ -n "$file" ] && [ -f "$file" ] || { printf '%s\n' 'Uso: sh scripts/restore-db.sh [--force] backups/arquivo.dump' >&2; exit 1; }
 printf '%s\n' 'A restauração substituirá os dados atuais do banco. Faça um backup antes de continuar.'
-printf 'Digite RESTAURAR para confirmar: '
-if ! IFS= read -r confirmation || [ "$confirmation" != RESTAURAR ]; then
-    printf '%s\n' 'Operação cancelada.' >&2
-    exit 1
+if [ "$force" = false ]; then
+    printf 'Digite RESTAURAR para confirmar: '
+    if ! IFS= read -r confirmation || [ "$confirmation" != RESTAURAR ]; then
+        printf '%s\n' 'Operação cancelada.' >&2
+        exit 1
+    fi
 fi
 
 database_sql() {

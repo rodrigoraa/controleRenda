@@ -1,6 +1,11 @@
 import { addMonths, dateInMonth, monthOf } from "./finance";
 import type { BankResult, Institution } from "./bank-feed";
 import type { Owner, Person } from "./types";
+import { calculateBalances, calculateManualExpensesByMonth } from "./calculate-balances";
+import { calculateBills } from "./calculate-bills";
+import { calculateReceivables } from "./calculate-receivables";
+import { projectMonths, buildEvents } from "./project-months";
+import { calculateSpending } from "./calculate-spending";
 
 export type Instrument = {
   id: string;
@@ -179,148 +184,23 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
   const activeRows = expandMovements(ledger.movements, through).filter((row) => row.status !== "cancelled");
   const rows = activeRows.filter((row) => !row.linkedTo);
   const instruments = new Map(ledger.instruments.map((item) => [item.id, item]));
-  const manualExpensesByMonth = new Map<string, { credit: number; cash: number }>();
-  for (const row of activeRows) {
-    const fromManualEntry = row.origin === "manual" || (row.origin === "legacy" && row.id.startsWith("legacy:"));
-    if (!fromManualEntry || (row.kind !== "purchase" && row.kind !== "expense") || row.direction === 1) continue;
-    const credit = instruments.get(row.instrumentId)?.kind === "card";
-    const period = monthOf(credit ? row.due ?? row.date : row.date);
-    const totals = manualExpensesByMonth.get(period) ?? { credit: 0, cash: 0 };
-    if (credit) totals.credit += row.amount;
-    else totals.cash += row.amount;
-    manualExpensesByMonth.set(period, totals);
-  }
-  const accounts = ledger.instruments.filter((item) => item.kind === "account").map((account) => balanceFor(account, rows, today));
-  const selected = accounts.filter((account) => account.included);
-  const selectionRequired = selected.some((account) => account.institution) &&
-    selected.some((account) => account.legacy && !account.selectionConfirmed && account.amount !== 0);
-  const available = selectionRequired || selected.some((account) => account.amount === null)
-    ? null : sum(selected, (account) => account.amount ?? 0);
-  const invoiceRows = new Map<string, { id: string; cardId: string; due: string; reported?: number;
-    payments?: LedgerBill["payments"]; remainingReview?: LedgerBill["remainingReview"]; rows: Movement[] }>();
-  const reportedByDue = new Map<string, string[]>();
-  for (const bill of ledger.pendingCardPurchases === undefined ? ledger.bills : []) {
-    invoiceRows.set(bill.id, { id: bill.id, cardId: bill.cardId, due: bill.due, reported: bill.total, payments: bill.payments,
-      remainingReview: bill.remainingReview, rows: [] });
-    const key = `${bill.cardId}:${bill.due}`;
-    reportedByDue.set(key, [...(reportedByDue.get(key) ?? []), bill.id]);
-  }
-  for (const row of rows) {
-    const cardId = row.cardId ?? row.instrumentId;
-    if (instruments.get(cardId)?.kind !== "card") continue;
-    if (row.kind === "bill-payment" && (!row.due && !row.billId || row.review === "classification")) continue;
-    const reference = row.billId && invoiceRows.get(row.billId);
-    const due = (reference ? reference.due : row.due) ?? today;
-    const dueKey = `${cardId}:${due}`;
-    const matched = reportedByDue.get(dueKey);
-    const confirmedPayment = row.kind === "bill-payment" && row.estimatedDue === false;
-    const id = row.billId ?? ((row.origin !== "bank" || confirmedPayment) && matched?.length === 1 ? matched[0] : dueKey);
-    const group = invoiceRows.get(id) ?? { id, cardId, due, rows: [] };
-    group.rows.push(row);
-    invoiceRows.set(id, group);
-  }
-  const bills = [...invoiceRows.values()].map((bill) => {
-    const charges = bill.rows.filter((row) => row.kind !== "bill-payment");
-    const net = (row: Movement) => row.amount * (row.kind === "refund" || row.direction === 1 ? -1 : 1);
-    const known = sum(charges.filter((row) => row.origin === "bank" && row.billId === bill.id), net);
-    const additional = sum(charges, net) - known;
-    const total = Math.max(0, (bill.reported ?? known) + additional);
-    const payments = (bill.payments ?? []).filter((payment) => payment.date <= today);
-    const recordedPayments = bill.rows.filter((row) => row.kind === "bill-payment" && row.status === "posted" && row.date <= today);
-    const overlap = recordedPayments.filter((row) => !row.confirmedSeparate && payments.some((payment) =>
-      payment.amount === row.amount && payment.date === row.date));
-    const appliedPayments = [...payments, ...recordedPayments.filter((row) => !overlap.includes(row))];
-    const paid = sum(appliedPayments, (payment) => payment.amount);
-    const review = bill.remainingReview;
-    const reviewed = !!review && review.on <= today && review.reportedTotal === bill.reported;
-    const outstanding = reviewed
-      ? Math.max(0, review.amount - sum(appliedPayments.filter((payment) => payment.date > review.on), (payment) => payment.amount))
-      : Math.max(0, total - paid);
-    const sameDue = reportedByDue.get(`${bill.cardId}:${bill.due}`) ?? [];
-    const requiresReview = bill.reported !== undefined && !reviewed && outstanding > 0 &&
-      (bill.due < today || sameDue.length > 1);
-    return {
-      ...bill, total, paid, outstanding, reviewed, requiresReview,
-      difference: bill.reported === undefined ? null : bill.reported - known,
-      reviewPayment: overlap.length > 0, paymentCandidates: overlap,
-      estimated: bill.reported === undefined || charges.some((row) => row.estimatedDue),
-      personal: sum(charges.filter((row) => row.kind === "purchase" && row.owner === "me"), net),
-      unidentified: sum(charges.filter((row) => row.kind === "purchase" && row.owner === "unknown"), net),
-      thirdParty: sum(charges.filter((row) => row.kind === "purchase" && !["me", "unknown"].includes(row.owner)), net),
-    };
-  }).sort((a, b) => a.due.localeCompare(b.due));
-  const billsAwaitingReview = bills.filter((bill) => bill.requiresReview);
 
-  const people = new Set(rows.map((row) => row.owner).filter((owner) => owner !== "unknown" && owner !== "me"));
-  const receivables = [...people].map((person) => {
-    const purchases = rows.filter((row) => row.owner === person &&
-      (row.date <= today || row.origin === "legacy" && row.kind === "purchase" && instruments.get(row.instrumentId)?.kind === "card") &&
-      (row.status === "posted" || (row.status === "pending" && instruments.get(row.instrumentId)?.kind === "card")));
-    const owed = sum(purchases.filter((row) => row.kind === "purchase" || row.kind === "refund"), (row) => row.kind === "refund" ? -row.amount : row.amount);
-    const received = sum(purchases.filter((row) => row.kind === "reimbursement" && row.status === "posted"), (row) => row.amount);
-    const items = purchases.filter((row) => ["purchase", "refund", "reimbursement"].includes(row.kind))
-      .sort((a, b) => b.date.localeCompare(a.date));
-    return { person, owed, received, outstanding: Math.max(0, owed - received), items };
-  });
+  const manualExpensesByMonth = calculateManualExpensesByMonth(activeRows, instruments);
+  const { accounts, selected, selectionRequired, available } = calculateBalances(ledger.instruments, rows, today);
+  const { bills, billsAwaitingReview } = calculateBills(rows, ledger.bills, ledger.pendingCardPurchases, instruments, today);
+  const receivables = calculateReceivables(rows, ledger.people, instruments, today);
+  const events = buildEvents(rows, bills, billsAwaitingReview, selected, instruments, today, withReimbursements);
+  const months = projectMonths(available, events, billsAwaitingReview, manualExpensesByMonth, today, horizon);
+  const spendingResult = calculateSpending(rows, instruments, today, selected, ledger.pendingCardPurchases);
 
-  const events: { id: string; description: string; date: string; due?: string; amount: number; certainty: "confirmed" | "planned" | "estimated" }[] = [];
-  for (const row of rows) {
-    if (row.status === "posted" && row.date <= today) continue;
-    if (row.kind === "bill-payment" || (row.kind === "reimbursement" && !withReimbursements)) continue;
-    if (row.kind === "unclassified" && row.direction === 1) continue;
-    const account = instruments.get(row.instrumentId);
-    if (row.origin === "bank" && row.status === "pending" && account?.kind === "account" &&
-        account.balanceOn && row.date <= account.balanceOn && row.date <= today) continue;
-    const amount = sum(selected, (account) => cashEffect(row, account.id));
-    if (!amount || (amount > 0 && row.date < today)) continue;
-    events.push({ id: row.id, description: row.description, date: row.date < today ? today : row.date,
-      amount, certainty: row.status === "posted" ? "confirmed" : row.status === "planned" ? "planned" : "estimated" });
-  }
-  for (const bill of bills.filter((item) => item.outstanding > 0 && !item.requiresReview)) {
-    events.push({ id: bill.id, description: `Fatura · ${instruments.get(bill.cardId)?.name ?? "Cartão"}`,
-      date: bill.due < today ? today : bill.due, due: bill.due, amount: -bill.outstanding, certainty: bill.estimated ? "estimated" : "confirmed" });
-  }
-  events.sort((a, b) => a.date.localeCompare(b.date) || a.amount - b.amount);
-  let running = available;
-  const months = Array.from({ length: horizon }, (_, index) => {
-    const period = addMonths(month, index);
-    const items = events.filter((item) => monthOf(item.date) === period);
-    const opening = running;
-    const incomplete = billsAwaitingReview.some((bill) => monthOf(bill.due) <= period);
-    if (incomplete) running = null;
-    let lowest = running;
-    let lowestOn = index ? period + "-01" : today;
-    for (const item of items) {
-      if (running === null) break;
-      running += item.amount;
-      if (lowest === null || running < lowest) {
-        lowest = running;
-        lowestOn = item.date;
-      }
-    }
-    return { month: period, opening, closing: running, lowest, lowestOn, items, incomplete,
-      manualExpenses: manualExpensesByMonth.get(period) ?? { credit: 0, cash: 0 },
-      inflows: sum(items, (item) => Math.max(0, item.amount)),
-      outflows: sum(items, (item) => Math.max(0, -item.amount)) };
-  });
-  const spending = rows.filter((row) => ["purchase", "expense", "refund"].includes(row.kind) &&
-    row.date <= today &&
-    monthOf(row.date) === month && (row.status === "posted" ||
-      (row.status === "pending" && instruments.get(row.instrumentId)?.kind === "card")));
-  const spendingAmount = (row: Movement) => row.kind === "refund" ? -row.amount : row.amount;
-  const cashEntries = ledger.pendingCardPurchases === undefined ? [] : rows
-    .filter((row) => row.status === "posted" && row.date <= today && monthOf(row.date) === month)
-    .map((row) => ({ row, amount: sum(selected, (account) => cashEffect(row, account.id)) }));
-  const cashIncome = cashEntries.filter((entry) => entry.amount > 0);
-  const cashExpenses = cashEntries.filter((entry) => entry.amount < 0);
-  return { available, accounts, bills, billsAwaitingReview, months, receivables, selectionRequired,
-    pendingOwner: rows.filter((row) => row.kind === "purchase" && row.owner === "unknown" && row.status !== "planned"),
-    spent: sum(spending, spendingAmount),
-    personal: sum(spending.filter((row) => row.owner === "me"), spendingAmount),
-    unassigned: sum(spending.filter((row) => row.owner === "unknown"), spendingAmount),
-    receivable: sum(receivables, (item) => item.outstanding),
-    spending,
-    cashMonth: { income: sum(cashIncome, (entry) => entry.amount), expenses: sum(cashExpenses, (entry) => -entry.amount),
-      incomeRows: cashIncome.map(({ row }) => row), expenseRows: cashExpenses.map(({ row }) => row) },
+  return {
+    available,
+    accounts,
+    bills,
+    billsAwaitingReview,
+    months,
+    receivables,
+    selectionRequired,
+    ...spendingResult,
   };
 }

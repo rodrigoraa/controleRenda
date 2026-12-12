@@ -34,11 +34,12 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
   syncStatus: (email: string) => Ledger["bankSync"],
 ) {
   const today = () => financialDate();
+  const writeRateLimit = { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } };
   app.get("/api/ledger", async (request) => {
     const user = await requireAccount(request);
     return { ...await repo.read(user.id, today()), bankSync: syncStatus(user.email) };
   });
-  app.put("/api/ledger/card-purchases/:id/review", async (request, reply) => {
+  app.put("/api/ledger/card-purchases/:id/review", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     const input = z.discriminatedUnion("action", [
@@ -49,7 +50,7 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     else await repo.reviewCardPurchase(user.id, key, "register", today(), input.amount, input.due);
     return reply.code(204).send();
   });
-  app.put("/api/ledger/bills/:id/remaining", async (request, reply) => {
+  app.put("/api/ledger/bills/:id/remaining", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     const { remaining, expectedTotal } = z.object({
@@ -59,7 +60,7 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     await repo.reviewBillRemaining(user.id, key, remaining, expectedTotal, today());
     return reply.code(204).send();
   });
-  app.post("/api/ledger/instruments", async (request, reply) => {
+  app.post("/api/ledger/instruments", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const item = z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("account"), id: requestId, name: z.string().trim().min(1).max(120),
@@ -71,7 +72,7 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
       ...(item.kind === "account" && { balanceOn: today(), balanceAt: new Date().toISOString() }) });
     return reply.code(204).send();
   });
-  app.put("/api/ledger/instruments/:id/selection", async (request, reply) => {
+  app.put("/api/ledger/instruments/:id/selection", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     const { included, confirmIndependent } = z.object({
@@ -80,26 +81,26 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     await repo.selectAccount(user.id, key, included, confirmIndependent);
     return reply.code(204).send();
   });
-  app.put("/api/ledger/instruments/:id/legacy-link", async (request, reply) => {
+  app.put("/api/ledger/instruments/:id/legacy-link", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id: z.enum(["legacy-account", "legacy-card"]) }).parse(request.params).id;
     const { replacement } = z.object({ replacement: id.nullable() }).strict().parse(request.body);
     await repo.mergeLegacyInstrument(user.id, key, replacement);
     return reply.code(204).send();
   });
-  app.put("/api/ledger/instruments/:id/balance", async (request, reply) => {
+  app.put("/api/ledger/instruments/:id/balance", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     const { balance } = z.object({ balance: z.number().int().min(-100_000_000_000).max(100_000_000_000) }).strict().parse(request.body);
     await repo.setManualBalance(user.id, key, balance, today());
     return reply.code(204).send();
   });
-  app.post("/api/ledger/people", async (request, reply) => {
+  app.post("/api/ledger/people", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const { name, movementId } = z.object({ name: z.string().trim().min(1).max(60), movementId: id.optional() }).strict().parse(request.body);
     return reply.code(201).send(await repo.addPerson(user.id, name, movementId));
   });
-  app.post("/api/ledger/movements", async (request, reply) => {
+  app.post("/api/ledger/movements", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const { planned, count, ...input } = movement.parse(request.body);
     const ledger = await repo.read(user.id, today());
@@ -137,27 +138,27 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     await repo.add(user.id, rows);
     return reply.code(204).send();
   });
-  app.delete("/api/ledger/movements/:id", async (request, reply) => {
+  app.delete("/api/ledger/movements/:id", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     const { scope } = z.object({ scope: z.enum(["single", "purchase"]).default("single") }).strict().parse(request.query);
     await repo.remove(user.id, today(), key, scope);
     return reply.code(204).send();
   });
-  app.put("/api/ledger/movements/:id/date", async (request, reply) => {
+  app.put("/api/ledger/movements/:id/date", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     const input = z.object({ date, expectedDate: date }).strict().parse(request.body);
     await repo.reschedule(user.id, today(), key, input.date, input.expectedDate);
     return reply.code(204).send();
   });
-  app.put("/api/ledger/movements/:id/decision", async (request, reply) => {
+  app.put("/api/ledger/movements/:id/decision", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     await repo.decide(user.id, today(), key, decision.parse(request.body));
     return reply.code(204).send();
   });
-  app.post("/api/ledger/movements/:id/installments", async (request, reply) => {
+  app.post("/api/ledger/movements/:id/installments", writeRateLimit, async (request, reply) => {
     const user = await requireAccount(request);
     const key = z.object({ id }).parse(request.params).id;
     const input = z.object({ id: requestId, amount, due: date, index: z.number().int().min(2).max(120) }).strict().parse(request.body);

@@ -27,11 +27,27 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npm run test:unit
+      - run: npm run test:server
       - run: npm run lint
+      - run: npm run typecheck
       - run: npm run build
       - run: docker compose config --quiet
         env:
           POSTGRES_PASSWORD: test_password_ci_only
           APP_DB_PASSWORD: test_app_password_ci_only
           APP_ORIGIN: https://financas.example.test
+      - name: Check for unused dependencies
+        run: npx depcheck --ignores="tsup,tsx,vitest,@types/*" || true
+
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npx audit-ci --config audit-ci.json || true

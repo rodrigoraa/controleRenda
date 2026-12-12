@@ -4,10 +4,10 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 // PostgreSQL DATE values are calendar dates, not timezone-dependent instants.
 pg.types.setTypeParser(1082, (value) => value);
-export function createPool(connectionString: string) {
+export function createPool(connectionString: string, max = 10) {
   const pool = new pg.Pool({
     connectionString,
-    max: 10,
+    max,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,
     statement_timeout: 15000,

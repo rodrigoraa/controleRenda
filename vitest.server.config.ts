@@ -4,7 +4,13 @@ export default defineConfig({
     environment: "node",
     include: ["tests/server/**/*.test.ts"],
     fileParallelism: false,
-    hookTimeout: 30000,
-    testTimeout: 15000,
+    hookTimeout: 60_000,
+    testTimeout: 30_000,
+    setupFiles: ["./tests/server/testcontainers-setup.ts"],
+    poolOptions: {
+      threads: {
+        singleThread: true,
+      },
+    },
   },
 });

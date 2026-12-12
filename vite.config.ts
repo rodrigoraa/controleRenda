@@ -22,7 +22,7 @@ export default defineConfig({
   },
   server: { proxy: { "/api": "http://127.0.0.1:3000" } },
   test: {
-    include: ["tests/*.test.{ts,tsx}"],
+    include: ["tests/**/*.test.{ts,tsx}"],
     environment: "jsdom",
     // Mantine integration cases exercise many real DOM interactions in jsdom.
     maxWorkers: 2,

@@ -1,0 +1,8 @@
+{
+  "moderate": false,
+  "high": true,
+  "critical": true,
+  "allowlist": [
+    "CVE-2024-XXXXXX"
+  ]
+}

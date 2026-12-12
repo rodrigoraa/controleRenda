@@ -49,6 +49,9 @@ export const shortDate = (date: string) =>
   `${date.slice(8, 10)}/${date.slice(5, 7)}`;
 export const dateLabel = (date: string) =>
   `${shortDate(date)}/${date.slice(0, 4)}`;
+
+export const sum = <T>(rows: T[], value: (row: T) => number) => rows.reduce((total, row) => total + value(row), 0);
+
 export function occurrences(state: State, month: string): Occurrence[] {
   if (month < state.settings.initialMonth) return [];
   return state.entries

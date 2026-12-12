@@ -16,6 +16,7 @@ const schema = z.object({
     .enum(["silent", "fatal", "error", "warn", "info", "debug"])
     .default("info"),
   TRUST_PROXY: z.enum(["true", "false", "1"]).default("false"),
+  PG_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
 });
 export type Config = z.infer<typeof schema>;
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {

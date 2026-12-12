@@ -185,7 +185,7 @@ it("isola a API v2 por conta autenticada e registra compra parcelada sem integra
   await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", [tokenHash(token), id]);
   const app = await createServer({
     NODE_ENV: "test", LOG_LEVEL: "silent", APP_ORIGIN: origin, DATABASE_URL: process.env.TEST_DATABASE_URL!,
-    PORT: 3000, HOST: "127.0.0.1", TRUST_PROXY: "false",
+    PORT: 3000, HOST: "127.0.0.1", TRUST_PROXY: "false", PG_POOL_MAX: 10,
   }, pool, undefined, repo);
   const headers = { cookie: `cr_session=${token}`, "x-controle-account": id, origin };
   try {
@@ -238,7 +238,7 @@ it("registra uma compra recorrente em faturas mensais e rejeita recorrência com
   await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", [tokenHash(token), id]);
   const app = await createServer({
     NODE_ENV: "test", LOG_LEVEL: "silent", APP_ORIGIN: origin, DATABASE_URL: process.env.TEST_DATABASE_URL!,
-    PORT: 3000, HOST: "127.0.0.1", TRUST_PROXY: "false",
+    PORT: 3000, HOST: "127.0.0.1", TRUST_PROXY: "false", PG_POOL_MAX: 10,
   }, pool, undefined, repo);
   const headers = { cookie: `cr_session=${token}`, "x-controle-account": id, origin };
   try {

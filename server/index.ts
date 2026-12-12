@@ -6,7 +6,7 @@ import { createBankFeed, readBankConfig } from "./bank-feed";
 import { recordBankPurchases } from "./bank-purchase-queue";
 import { LedgerRepository } from "./ledger-repository";
 const config = readConfig(),
-  pool = createPool(config.DATABASE_URL);
+  pool = createPool(config.DATABASE_URL, config.PG_POOL_MAX);
 let app: Awaited<ReturnType<typeof createServer>> | undefined;
 try {
   await migrate(pool);

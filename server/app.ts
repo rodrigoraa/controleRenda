@@ -3,6 +3,8 @@ import cookie from "@fastify/cookie";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import staticFiles from "@fastify/static";
+import swagger from "@fastify/swagger";
+import swaggerUI from "@fastify/swagger-ui";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
@@ -26,6 +28,9 @@ import type { BankPurchaseOwner } from "../src/lib/bank-feed";
 import { listBankPurchases } from "./bank-purchase-queue";
 import type { LedgerRepository } from "./ledger-repository";
 import { ledgerRoutes } from "./ledger-routes";
+import clsRtracer from "cls-rtracer";
+import fastifyMetrics from "fastify-metrics";
+import client from "prom-client";
 const loginSchema = z
   .object({
     email: z.string().trim().toLowerCase().email().max(254),
@@ -59,6 +64,7 @@ const publicUser = (user: { id: string; email: string; name: string }) => ({
   email: user.email,
   name: user.name,
 });
+
 export async function createServer(
   config: Config,
   pool: pg.Pool,
@@ -84,7 +90,116 @@ export async function createServer(
     bodyLimit: 5_100_000,
     requestTimeout: 30000,
   });
+
+  // Register cls-rtracer for correlation ID propagation
+  await app.register(clsRtracer.fastifyPlugin);
+
+  // Register Prometheus metrics
+  await app.register(fastifyMetrics, {
+    endpoint: "/metrics",
+    defaultMetrics: { enabled: true, prefix: "controle_renda_" },
+  });
+
+  // Custom metrics
+  const pgPoolGauge = new client.Gauge({
+    name: "controle_renda_pg_pool",
+    help: "PostgreSQL connection pool status",
+    labelNames: ["state"],
+    registers: [client.register],
+  });
+
+  const updatePoolMetrics = () => {
+    const poolStats = {
+      total: pool.totalCount,
+      idle: pool.idleCount,
+      waiting: pool.waitingCount,
+    };
+    pgPoolGauge.set({ state: "total" }, poolStats.total);
+    pgPoolGauge.set({ state: "idle" }, poolStats.idle);
+    pgPoolGauge.set({ state: "waiting" }, poolStats.waiting);
+  };
+
+  // Update pool metrics every 30 seconds
+  const poolMetricsInterval = setInterval(updatePoolMetrics, 30_000);
+  app.addHook("onClose", () => clearInterval(poolMetricsInterval));
+
+  // Initial update
+  updatePoolMetrics();
+
+  // Register OpenAPI/Swagger documentation
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: "Controle Renda API",
+        description: "API do sistema financeiro pessoal Controle Renda",
+        version: "2.0.0",
+        contact: {
+          name: "Controle Renda",
+          url: "https://github.com/rodrigoraa/ControleRenda",
+        },
+      },
+      servers: [
+        { url: config.APP_ORIGIN, description: "Servidor de produção" },
+        { url: "http://localhost:3000", description: "Desenvolvimento local" },
+      ],
+      tags: [
+        { name: "Auth", description: "Autenticação e sessão" },
+        { name: "Budget", description: "Orçamento (modo legado)" },
+        { name: "Ledger", description: "Livro razão v2 (instrumentos, movimentos, faturas)" },
+        { name: "Banks", description: "Integração bancária (MeuPluggy)" },
+        { name: "Health", description: "Verificação de saúde" },
+      ],
+      components: {
+        securitySchemes: {
+          cookieAuth: {
+            type: "apiKey",
+            in: "cookie",
+            name: "cr_session",
+            description: "Cookie de sessão HttpOnly",
+          },
+          accountHeader: {
+            type: "apiKey",
+            in: "header",
+            name: "x-controle-account",
+            description: "ID da conta para multi-aba",
+          },
+        },
+      },
+      security: [{ cookieAuth: [], accountHeader: [] }],
+    },
+    transform: ({ schema, url }) => {
+      // Only document /api/* routes, exclude /metrics and static files
+      if (url.startsWith("/metrics") || url.startsWith("/docs") || url.startsWith("/assets")) {
+        return { schema, url: "" };
+      }
+      return { schema, url };
+    },
+  });
+
+  await app.register(swaggerUI, {
+    routePrefix: "/docs",
+    uiConfig: {
+      docExpansion: "list",
+      deepLinking: true,
+      displayRequestDuration: true,
+    },
+    staticCSP: true,
+    transformStaticCSP: (header) => header.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
+  });
+
   const repository = new PostgresRepository(pool);
+
+  app.addHook("onRequest", async (request, _reply) => {
+    request.log.info({ correlationId: request.id }, "Incoming request");
+  });
+
+  app.addHook("onResponse", async (request, reply) => {
+    request.log.info(
+      { correlationId: request.id, statusCode: reply.statusCode },
+      "Request completed",
+    );
+  });
+
   const dummyHash = await hashPassword("dummy-credential-never-used-for-login");
   const cookieOptions = {
     httpOnly: true,
@@ -110,6 +225,9 @@ export async function createServer(
         upgradeInsecureRequests: config.NODE_ENV === "production" ? [] : null,
       },
     },
+    hsts: config.NODE_ENV === "production"
+      ? { maxAge: 31536000, includeSubDomains: true, preload: true }
+      : false,
   });
   await app.register(rateLimit, {
     global: true,
@@ -149,7 +267,7 @@ export async function createServer(
         message: "O arquivo ou orçamento ultrapassa o limite de 5 MB.",
       });
     request.log.error(
-      { code: failure.code, requestId: request.id },
+      { code: failure.code, requestId: request.id, correlationId: request.id },
       "Falha interna ao processar a solicitação.",
     );
     return reply.code(500).send({
