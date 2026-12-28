@@ -13,7 +13,7 @@ services:
       - ./scripts/init-db.sh:/docker-entrypoint-initdb.d/010-application-role.sh:ro
     networks: [database]
     healthcheck:
-      test: [CMD-SHELL, "pg_isready -U controle_admin -d controle"]
+      test: [CMD-SHELL, "PGPASSWORD=$$APP_DB_PASSWORD psql -h 127.0.0.1 -U controle_app -d controle -XAtqc 'SELECT 1'"]
       interval: 5s
       timeout: 3s
       retries: 12

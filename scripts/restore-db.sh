@@ -1,13 +1,23 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+verify_only=no
+if [ "${1:-}" = --verify-only ]; then
+    verify_only=yes
+    shift
+fi
 file=${1:-}
-[ -n "$file" ] && [ -f "$file" ] || { printf '%s\n' 'Uso: sh scripts/restore-db.sh backups/arquivo.dump' >&2; exit 1; }
-printf '%s\n' 'A restauração substituirá os dados atuais do banco. Faça um backup antes de continuar.'
-printf 'Digite RESTAURAR para confirmar: '
-if ! IFS= read -r confirmation || [ "$confirmation" != RESTAURAR ]; then
-    printf '%s\n' 'Operação cancelada.' >&2
+if [ "$#" -ne 1 ] || [ ! -f "$file" ] || [ ! -s "$file" ]; then
+    echo 'Uso: sh scripts/restore-db.sh [--verify-only] backups/arquivo.dump' >&2
     exit 1
+fi
+if [ "$verify_only" = no ]; then
+    echo 'A restauração substituirá os dados atuais do banco. Faça um backup antes de continuar.'
+    printf 'Digite RESTAURAR para confirmar: '
+    if ! IFS= read -r confirmation || [ "$confirmation" != RESTAURAR ]; then
+        echo 'Operação cancelada.' >&2
+        exit 1
+    fi
 fi
 
 database_sql() {
@@ -68,8 +78,17 @@ database_sql "$stage" >/dev/null <<'SQL'
 SELECT 1 FROM public.users LIMIT 0;
 SELECT 1 FROM public.budgets LIMIT 0;
 SELECT 1 FROM public.bank_purchase_queue LIMIT 0;
+SELECT 1 FROM public.ledger_movements LIMIT 0;
+SELECT 1 FROM public.ledger_bills LIMIT 0;
 DELETE FROM public.sessions;
 SQL
+
+if [ "$verify_only" = yes ]; then
+    docker compose exec -T db dropdb -U controle_admin "$stage"
+    stage_created=no
+    echo 'Restauração e migrações verificadas. Banco temporário removido.'
+    exit 0
+fi
 
 restart_required=yes
 docker compose stop app backups

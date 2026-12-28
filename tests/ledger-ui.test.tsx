@@ -2,10 +2,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { render, screen, within } from "./render";
 import { LedgerApp } from "../src/components/LedgerApp";
-import { addMonths, dateLabel, localDate, monthLabel, monthOf } from "../src/lib/finance";
+import { addMonths, dateLabel, monthLabel, monthOf } from "../src/lib/finance";
 import { financialDate, installmentSchedule, type Ledger, type Movement } from "../src/lib/ledger";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it("navega por mês e exibe apenas as receitas e despesas previstas do período", async () => {
   const today = financialDate();
@@ -229,7 +232,7 @@ it("mostra cada parcela no extrato do mês em que vence, mesmo com a mesma data 
 });
 
 it("edita a data inicial da série a partir de uma ocorrência e abre o novo período", async () => {
-  const month = monthOf(localDate());
+  const month = monthOf(financialDate());
   const original = `${addMonths(month, -1)}-12`;
   const corrected = `${addMonths(month, -2)}-18`;
   const ledger: Ledger = {
@@ -337,13 +340,13 @@ it("mostra todos os cartões cadastrados, inclusive sem fatura ou vinculados a o
 });
 
 it("separa a fatura do banco e registra a compra pendente somente sob escolha do usuário", async () => {
-  const due = `${addMonths(monthOf(localDate()), 1)}-10`;
+  const due = `${addMonths(monthOf(financialDate()), 1)}-10`;
   const ledger: Ledger = {
     instruments: [{ id: "gold", kind: "card", name: "Gold", included: true, institution: "nubank" }],
     bills: [{ id: "reported", cardId: "gold", due, total: 125_000 }],
     movements: [],
     pendingCardPurchases: [{ id: "pending", instrumentId: "gold", description: "Compra do cartão", kind: "purchase",
-      status: "posted", owner: "unknown", amount: 3_450, date: localDate(), due }],
+      status: "posted", owner: "unknown", amount: 3_450, date: financialDate(), due }],
   };
   vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
     if (init.method === "PUT") {
@@ -379,7 +382,7 @@ it("mostra só Receita e Despesa e vincula o pagamento à fatura na ficha de des
     if (init.method === "POST") {
       expect(path).toBe("/api/ledger/movements");
       expect(JSON.parse(String(init.body))).toMatchObject({ kind: "bill-payment", instrumentId: "cash", cardId: "gold",
-        amount: 10_000, due: localDate() });
+        amount: 10_000, due: financialDate() });
       return new Response(null, { status: 204 });
     }
     return Response.json(ledger);
@@ -396,7 +399,7 @@ it("mostra só Receita e Despesa e vincula o pagamento à fatura na ficha de des
   await user.type(form.getByRole("textbox", { name: /Descrição/ }), "Pagamento Gold");
   await user.type(form.getByRole("textbox", { name: /Valor/ }), "100,00");
   const due = form.getByLabelText(/Vencimento da fatura/);
-  await user.type(due, localDate());
+  await user.type(due, financialDate());
   await user.click(form.getByRole("button", { name: "Salvar lançamento" }));
   await screen.findByText("Alteração salva.");
 });
@@ -435,7 +438,7 @@ it("põe a compra conectada no início, identifica o responsável e mostra quatr
     instruments: [{ id: "account", kind: "account", name: "Conta", included: true, balance: 300_000 }],
     bills: [],
     movements: [{ id: "automatic", instrumentId: "account", description: "Compra conectada", kind: "purchase",
-      status: "posted", owner: "unknown", amount: 25_000, date: localDate(), origin: "bank" }],
+      status: "posted", owner: "unknown", amount: 25_000, date: financialDate(), origin: "bank" }],
   };
   vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
     if (init.method === "PUT") {
@@ -458,6 +461,10 @@ it("põe a compra conectada no início, identifica o responsável e mostra quatr
 });
 
 it("encaminha uma fatura vencida para revisão e atualiza o painel quando ela é confirmada como quitada", async () => {
+  // Já é novembro em UTC, mas ainda é outubro em Cuiabá.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-01T01:30:00Z"));
+  expect(financialDate()).toBe("2026-10-31");
   const ledger: Ledger = {
     instruments: [
       { id: "account", kind: "account", name: "Conta", included: true, balance: 300_000 },
@@ -470,7 +477,7 @@ it("encaminha uma fatura vencida para revisão e atualiza o painel quando ela é
     if (init.method === "PUT") {
       expect(path).toBe("/api/ledger/bills/old/remaining");
       expect(JSON.parse(String(init.body))).toEqual({ remaining: 0, expectedTotal: 245_771 });
-      ledger.bills[0].remainingReview = { amount: 0, on: localDate(), reportedTotal: 245_771 };
+      ledger.bills[0].remainingReview = { amount: 0, on: financialDate(), reportedTotal: 245_771 };
       return new Response(null, { status: 204 });
     }
     return Response.json(ledger);

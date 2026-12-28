@@ -123,6 +123,13 @@ mkdir -p backups
 docker compose cp backups:/backups/NOME_DO_ARQUIVO.dump backups/
 ```
 
+Para testar um dump de origem confiável sem parar os serviços nem substituir o banco ativo, use a opção abaixo. Ela exige espaço para uma segunda base no mesmo servidor. O script restaura os dados em uma base temporária, aplica as migrações da imagem, confere as tabelas principais e remove a base temporária.
+
+```bash
+docker compose build app &&
+sh scripts/restore-db.sh --verify-only backups/NOME_DO_ARQUIVO.dump
+```
+
 Para restaurar um dump, prepare a imagem da versão que será executada após a restauração:
 
 ```bash
@@ -157,8 +164,16 @@ Para instalar esta refatoração em uma instalação existente, siga a [validaç
 
 ```bash
 sh scripts/backup.sh
-git pull --ff-only
-docker compose -f compose.yaml -f compose.https.yaml up -d --build
+```
+
+Guarde uma cópia protegida fora do servidor. Substitua o nome abaixo pelo arquivo recém-gerado. Se a verificação falhar, investigue antes de atualizar os serviços.
+
+```bash
+git pull --ff-only &&
+chmod 755 scripts/init-db.sh scripts/backup-loop.sh &&
+docker compose build app &&
+sh scripts/restore-db.sh --verify-only backups/NOME_DO_ARQUIVO.dump &&
+docker compose -f compose.yaml -f compose.https.yaml up -d --wait --no-build
 ```
 
 Se usa um proxy existente, execute a última linha sem `-f compose.https.yaml`. Migrações são versionadas, verificadas por checksum e executadas sob bloqueio para evitar aplicação simultânea.

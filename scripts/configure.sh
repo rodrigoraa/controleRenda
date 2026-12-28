@@ -12,6 +12,8 @@ IFS= read -r domain
 case "$domain" in ''|*[!a-zA-Z0-9.-]*|.*|*.|*..*|-*|*.-*|*-.*) printf '%s\n' 'Informe um domínio válido, sem caminho ou porta.' >&2; exit 1;; esac
 case "$domain" in *.*) ;; *) printf '%s\n' 'Informe o domínio completo.' >&2; exit 1;; esac
 domain=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
+# Os contêineres leem estes arquivos com usuários diferentes do dono do checkout.
+chmod 755 scripts/init-db.sh scripts/backup-loop.sh
 umask 077
 password=$(openssl rand -hex 32)
 app_password=$(openssl rand -hex 32)
