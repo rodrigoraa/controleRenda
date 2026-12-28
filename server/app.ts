@@ -286,11 +286,12 @@ export async function createServer(
       if (!(await repository.createSession(user, tokenHash(token), expires)))
         throw new HttpError(401, "E-mail ou senha inválidos.");
       reply.setCookie(sessionName, token, cookieOptions);
-      return { user: publicUser(user) };
+      return { user: publicUser(user), ...(ledger && { financeV2: true }) };
     },
   );
   app.get("/api/auth/me", async (request) => ({
     user: publicUser(await requireUser(request)),
+    ...(ledger && { financeV2: true }),
   }));
   app.post("/api/auth/logout", async (request, reply) => {
     await requireAccount(request);

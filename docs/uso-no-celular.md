@@ -2,7 +2,17 @@
 
 A interface prioriza o uso diário no telefone e mantém a navegação pelo computador.
 
-Na barra inferior:
+## Versão atual
+
+- **Início** mostra o saldo, o risco de faltar dinheiro e o resumo mensal. Em **Pendências**, identifique compras ou abra a revisão de uma fatura ou movimentação. As pendências de todos os meses ficam no mês atual.
+- **Movimentações** reúne o extrato e os filtros. Use **Origem → Manual** para consultar os lançamentos feitos por você. O resumo separa o dinheiro que entrou ou saiu da conta, os gastos no crédito e as previsões.
+- **Cartões** mostra os valores em aberto e os pagamentos de cada fatura.
+- **Futuro** reúne o gráfico, a agenda mensal e a simulação de compras. Toque em **Ver fatura** para abrir os detalhes do cartão. A simulação com repasses programados mantém o saldo previsto no Início inalterado.
+
+## Referência da versão anterior
+
+As instruções a seguir valem para instalações com `FINANCE_LEGACY_MODE=true`. A barra inferior dessa versão contém cinco atalhos.
+
 
 - **Visão Geral:** saldo de hoje, entradas, saídas, faturas e previsão para o mês seguinte.
 - **Lançamentos:** busca, filtros e cartões com os detalhes de cada movimentação.

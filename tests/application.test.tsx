@@ -50,3 +50,17 @@ it("mostra falha de conexão sem fingir que o orçamento está vazio", async () 
     screen.queryByRole("button", { name: "Novo lançamento" }),
   ).not.toBeInTheDocument();
 });
+
+it("abre o controle atual sem baixar o orçamento antigo", async () => {
+  const requests: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const path = String(input);
+    requests.push(path);
+    if (path === "/api/auth/me") return Response.json({ user, financeV2: true });
+    if (path === "/api/ledger") return Response.json({ instruments: [], bills: [], movements: [] });
+    throw new Error("Requisição inesperada");
+  });
+  render(<Application />);
+  expect(await screen.findByText("Saldo disponível hoje")).toBeVisible();
+  expect(requests).not.toContain("/api/budget");
+});

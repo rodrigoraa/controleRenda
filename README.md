@@ -83,10 +83,13 @@ A aplicação confia em um único salto de proxy e só está exposta na interfac
 
 1. Em **Configurações**, cadastre as contas e os cartões manuais ou confira a integração. Selecione as contas que entram no saldo disponível.
 2. Use **Novo lançamento** para registrar compras, receitas, despesas previstas, repasses, transferências e pagamentos. Em **Mais opções**, informe categoria, observações e recorrência.
-3. Identifique quem fez as compras em **Início** e revise possíveis vínculos em **Movimentações**. Compras sincronizadas já participam do controle.
-4. Abra **Cartões** para conferir a fatura e **Futuro** para simular uma compra e examinar a projeção mês a mês.
+3. Em **Início → Pendências**, identifique compras e abra revisões de movimentações e faturas de qualquer mês. Compras sincronizadas já participam do controle.
+4. Em **Movimentações**, filtre por **Origem** para ver apenas os lançamentos manuais ou separar banco, extrato importado, avisos provisórios e versão anterior. O resumo considera todos os resultados filtrados, inclusive os que ainda estão fora da tela.
+5. Em **Cartões**, confira as faturas. Em **Futuro**, veja o gráfico, consulte os compromissos de cada mês e simule uma compra. A opção de incluir repasses programados vale apenas nessa tela.
 
-**Configurações → Dados e backups** permite importar o orçamento legado deste navegador ou de um arquivo JSON anterior. A importação substitui o orçamento legado após confirmação.
+A **variação de caixa** soma as entradas realizadas, desconta as saídas realizadas e inclui o efeito líquido das transferências. Uma transferência entre duas contas incluídas no saldo se anula no conjunto e aparece com o sinal correspondente ao filtrar uma das contas. Gastos no crédito e previsões aparecem à parte. O pagamento da fatura afeta o caixa uma vez, na conta pagadora. As parcelas aparecem no extrato pelo mês de vencimento.
+
+Em **Configurações → Dados e backups → Importar dados da versão anterior**, revise o orçamento deste navegador ou de um arquivo JSON anterior. A confirmação substitui apenas o orçamento da versão anterior.
 
 ## Conta e senha
 
@@ -230,7 +233,7 @@ Consulte a [arquitetura, a migração e os limites da integração](docs/control
 
 ## Uso no celular
 
-A navegação inferior reúne as quatro áreas. Use **Novo lançamento** para cadastrar uma compra e **Compras a identificar** para escolher a pessoa. O [guia anterior](docs/uso-no-celular.md) documenta a interface disponível no modo legado.
+A navegação inferior reúne as quatro áreas. Use **Novo lançamento** para cadastrar uma compra e **Início → Pendências** para escolher a pessoa. Consulte o [guia de uso pelo celular](docs/uso-no-celular.md).
 
 ## Sistema visual
 

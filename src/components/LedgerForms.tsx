@@ -9,14 +9,6 @@ export const movementName: Record<MovementKind, string> = {
   purchase: "Compra", income: "Receita", expense: "Despesa", transfer: "Transferência própria",
   "bill-payment": "Pagamento de fatura", reimbursement: "Repasse", refund: "Estorno", unclassified: "A classificar",
 };
-export const cashMovementTypes = [
-  { value: "income", label: "Receita" }, { value: "expense", label: "Despesa" },
-];
-
-export function cashMovementType(row: Movement) {
-  return (row.direction ?? (["income", "refund", "reimbursement"].includes(row.kind) ? 1 : -1)) > 0
-    ? "income" : "expense";
-}
 export const statusName: Record<Movement["status"], string> = {
   planned: "Previsto", pending: "Pendente", posted: "Efetivado", cancelled: "Cancelado",
 };
@@ -81,10 +73,9 @@ export function EditMovementDate({ row, write, close, saved }: {
 }
 
 export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: Write; close: () => void }) {
-  const cashMode = ledger.pendingCardPurchases !== undefined;
   const [id] = useState(() => crypto.randomUUID());
-  const [type, setType] = useState<MovementKind>(cashMode ? "expense" : "purchase");
-  const [method, setMethod] = useState<NonNullable<Movement["paymentMethod"]> | "bill-payment">("debit");
+  const [kind, setKind] = useState<MovementKind>("purchase");
+  const [method, setMethod] = useState<NonNullable<Movement["paymentMethod"]>>("debit");
   const [amountMode, setAmountMode] = useState<"total" | "installment">("total");
   const [totalInput, setTotalInput] = useState("");
   const [installmentInput, setInstallmentInput] = useState("");
@@ -98,9 +89,6 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
   const [repeat, setRepeat] = useState(false);
   const [creditRepeat, setCreditRepeat] = useState(false);
   const [date, setDate] = useState(financialDate);
-  const kind = cashMode && type === "expense" && method !== "debit"
-    ? method === "bill-payment" ? "bill-payment" : "purchase"
-    : type;
   const purchase = kind === "purchase";
   const credit = purchase && method === "credit";
   const recurringCredit = credit && creditRepeat;
@@ -152,7 +140,7 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       amount: total,
       date: values.date,
       owner: hasOwner ? person : "me",
-      ...(purchase && method !== "bill-payment" && { paymentMethod: method }),
+      ...(purchase && { paymentMethod: method }),
       ...(payment && { cardId: values.cardId }),
       ...(transfer && { toInstrumentId: values.toInstrumentId }),
       ...(values.due && { due: values.due }),
@@ -165,18 +153,16 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       }),
     });
   }}>
-    <NativeSelect label="Tipo de lançamento" value={type} onChange={(event) => {
+    <NativeSelect label="Tipo de lançamento" value={kind} onChange={(event) => {
       const next = event.currentTarget.value as MovementKind;
-      setType(next);
+      setKind(next);
       if (next === "reimbursement") setPerson("mother");
-    }} data={cashMode ? cashMovementTypes : Object.entries(movementName).filter(([value]) => !["refund", "unclassified"].includes(value))
+    }} data={Object.entries(movementName).filter(([value]) => !["refund", "unclassified"].includes(value))
       .map(([value, label]) => ({ value, label }))} />
     <TextInput label="Descrição" name="description" required maxLength={160} autoFocus />
-    {(cashMode ? type === "expense" : purchase) && <NativeSelect label="Forma de pagamento" value={method}
+    {purchase && <NativeSelect label="Forma de pagamento" value={method}
       onChange={(event) => setMethod(event.currentTarget.value as typeof method)}
-      data={cashMode ? [{ value: "debit", label: "À vista" }, { value: "credit", label: "Compra no crédito" },
-        { value: "bill-payment", label: "Pagamento de fatura" }]
-      : [{ value: "debit", label: "Débito" }, { value: "pix", label: "Pix" },
+      data={[{ value: "debit", label: "Débito" }, { value: "pix", label: "Pix" },
         { value: "cash", label: "Dinheiro" }, { value: "credit", label: "Crédito" }]} />}
     {credit && <Checkbox label="Compra recorrente" checked={creditRepeat}
       onChange={(event) => setCreditRepeat(event.currentTarget.checked)} />}

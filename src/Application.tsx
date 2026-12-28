@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   TrendingUp,
 } from "lucide-react";
-import App from "./App";
+
 import {
   apiRequest,
   ApiError,
@@ -31,6 +31,8 @@ import { monthOf, localDate } from "./lib/finance";
 import { ValidatedForm } from "./ui/ValidatedForm";
 import { ThemeToggle } from "./ui/theme";
 import "./ui/auth.css";
+const LegacyApp = lazy(() => import("./App"));
+type Session = { user: AuthUser; financeV2?: boolean };
 const LedgerApp = lazy(() => import("./components/LedgerApp").then((module) => ({ default: module.LedgerApp })));
 type Phase =
   | { kind: "loading" }
@@ -39,7 +41,7 @@ type Phase =
   | {
       kind: "ready";
       user: AuthUser;
-      persistence: BudgetPersistence;
+      persistence: BudgetPersistence | null;
       legacy: State | null;
     };
 export default function Application() {
@@ -52,10 +54,9 @@ export default function Application() {
   const phaseRef = useRef(phase);
   const generation = useRef(0);
   phaseRef.current = phase;
-  function ready(
-    user: AuthUser,
-    initial: Awaited<ReturnType<typeof fetchBudget>>,
-  ): Phase {
+  async function ready({ user, financeV2 }: Session): Promise<Phase> {
+    // Older servers advertise V2 only in /budget. Current sessions skip that extra read.
+    const initial = financeV2 ? null : await fetchBudget(user.id);
     const local = loadState(monthOf(localDate()));
     const hasLegacy =
       !local.error &&
@@ -64,7 +65,7 @@ export default function Application() {
     return {
       kind: "ready",
       user,
-      persistence: serverPersistence(initial, user.id),
+      persistence: initial && !initial.financeV2 ? serverPersistence(initial, user.id) : null,
       legacy: hasLegacy ? local.state : null,
     };
   }
@@ -76,10 +77,10 @@ export default function Application() {
     async function load() {
       setPhase({ kind: "loading" });
       try {
-        const { user } = await apiRequest<{ user: AuthUser }>("/auth/me");
+        const session = await apiRequest<Session>("/auth/me");
         if (!currentLoad()) return;
-        const budget = await fetchBudget(user.id);
-        if (currentLoad()) setPhase(ready(user, budget));
+        const next = await ready(session);
+        if (currentLoad()) setPhase(next);
       } catch (error) {
         if (!currentLoad()) return;
         setPhase(
@@ -133,15 +134,15 @@ export default function Application() {
   }, [attempt]);
   async function login(email: string, password: string) {
     const loginGeneration = ++generation.current;
-    const { user } = await apiRequest<{ user: AuthUser }>(
+    const session = await apiRequest<Session>(
       "/auth/login",
       "POST",
       { email, password },
     );
     if (generation.current !== loginGeneration) return;
     try {
-      const budget = await fetchBudget(user.id);
-      if (generation.current === loginGeneration) setPhase(ready(user, budget));
+      const next = await ready(session);
+      if (generation.current === loginGeneration) setPhase(next);
     } catch (error) {
       if (generation.current !== loginGeneration) return;
       setPhase(
@@ -165,21 +166,14 @@ export default function Application() {
     await apiRequest("/auth/logout", "POST", undefined, displayed.user.id);
     if (generation.current === logoutGeneration) setPhase({ kind: "login" });
   }
-  if (phase.kind === "ready" && phase.persistence.initial.financeV2)
-    return (
-      <Suspense fallback={<main className="cr-auth cr-connection"><Loader aria-label="Abrindo controle financeiro" /></main>}>
-        <LedgerApp key={phase.user.id} user={phase.user} onLogout={logout}
-          legacyBudget={phase.legacy} persistence={phase.persistence} />
-      </Suspense>
-    );
   if (phase.kind === "ready")
     return (
-      <App
-        key={phase.user.id}
-        persistence={phase.persistence}
-        account={{ user: phase.user, onLogout: logout }}
-        legacyBudget={phase.legacy}
-      />
+      <Suspense fallback={<main className="cr-auth cr-connection"><Loader aria-label="Abrindo controle financeiro" /></main>}>
+        {phase.persistence
+          ? <LegacyApp key={phase.user.id} persistence={phase.persistence}
+              account={{ user: phase.user, onLogout: logout }} legacyBudget={phase.legacy} />
+          : <LedgerApp key={phase.user.id} user={phase.user} onLogout={logout} legacyBudget={phase.legacy} />}
+      </Suspense>
     );
   if (phase.kind === "login")
     return <LoginForm onLogin={login} message={phase.message} />;

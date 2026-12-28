@@ -172,6 +172,7 @@ it("isola a API v2 por conta autenticada e registra compra parcelada sem integra
   }, pool, undefined, repo);
   const headers = { cookie: `cr_session=${token}`, "x-controle-account": id, origin };
   try {
+    expect((await app.inject({ url: "/api/auth/me", headers })).json()).toMatchObject({ user: { id }, financeV2: true });
     expect((await app.inject({ url: "/api/ledger" })).statusCode).toBe(401);
     expect((await app.inject({ url: "/api/ledger", headers: { ...headers, "x-controle-account": other.id } })).statusCode).toBe(401);
     const cardId = randomUUID();

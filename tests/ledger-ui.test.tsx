@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { render, screen, within } from "./render";
+import { createEmptyState } from "../src/lib/validation";
 import { LedgerApp } from "../src/components/LedgerApp";
 import { addMonths, dateLabel, monthLabel, monthOf } from "../src/lib/finance";
 import { financialDate, installmentSchedule, type Ledger, type Movement } from "../src/lib/ledger";
@@ -17,7 +18,7 @@ it("navega por mês e exibe apenas as receitas e despesas previstas do período"
   const following = addMonths(month, 2);
   const ledger: Ledger = {
     instruments: [{ id: "cash", kind: "account", name: "Conta", included: true, balance: 100_000 }],
-    bills: [], pendingCardPurchases: [],
+    bills: [],
     movements: [
       { id: "current-expense", instrumentId: "cash", kind: "expense", owner: "me", status: "planned",
         description: "Conta do mês atual", amount: 10_000, date: today },
@@ -36,30 +37,26 @@ it("navega por mês e exibe apenas as receitas e despesas previstas do período"
   const forward = screen.getByRole("button", { name: "Próximo mês" });
   expect(previous).toBeDisabled();
   expect(screen.getByRole("region", { name: "Saldo disponível hoje" })).toHaveTextContent(/R\$\s1\.000,00/);
-  expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
+  expect(screen.getByText("Meus gastos no mês")).toBeVisible();
 
   await user.click(forward);
   expect(screen.getByRole("heading", { name: monthLabel(next) })).toBeVisible();
   const balance = screen.getByRole("region", { name: `Saldo previsto no fim de ${monthLabel(next)}` });
   expect(balance).toHaveTextContent(/R\$\s1\.450,00/);
-  await user.click(within(balance).getByText("Ver cálculo da previsão"));
   expect(within(balance).getByText(/Saldo inicial/)).toHaveTextContent(/R\$\s900,00/);
-  const income = screen.getByText("Receitas previstas").closest("summary")!;
-  const expenses = screen.getByText("Despesas previstas").closest("summary")!;
-  expect(income).toHaveTextContent(/R\$\s800,00/);
-  expect(expenses).toHaveTextContent(/R\$\s250,00/);
-  await user.click(income);
-  expect(within(income.parentElement!).getByText("Salário")).toBeVisible();
-  expect(within(income.parentElement!).queryByText("Aluguel")).not.toBeInTheDocument();
-  await user.click(expenses);
-  expect(within(expenses.parentElement!).getByText("Aluguel")).toBeVisible();
+  expect(screen.getByText("Receitas previstas").parentElement).toHaveTextContent(/R\$\s800,00/);
+  expect(screen.getByText("Despesas previstas").parentElement).toHaveTextContent(/R\$\s250,00/);
+  expect(screen.queryByText("Aluguel")).not.toBeInTheDocument();
   expect(screen.queryByText("Imposto")).not.toBeInTheDocument();
 
   await user.click(forward);
   expect(screen.getByRole("heading", { name: monthLabel(following) })).toBeVisible();
-  expect(screen.getByText("Despesas previstas").closest("summary")).toHaveTextContent(/R\$\s140,00/);
+  expect(screen.getByText("Despesas previstas").parentElement).toHaveTextContent(/R\$\s140,00/);
   await user.click(screen.getByRole("button", { name: "Futuro" }));
   expect(screen.getByRole("heading", { name: monthLabel(following) })).toBeVisible();
+  expect(screen.getAllByText("Imposto")).toHaveLength(1);
+  expect(screen.getAllByText("Salário")).toHaveLength(1);
+  expect(screen.queryByText("Aluguel")).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("Horizonte da projeção"), "3");
   expect(screen.getByRole("button", { name: "Próximo mês" })).toBeDisabled();
   await user.selectOptions(screen.getByLabelText("Horizonte da projeção"), "12");
@@ -69,10 +66,10 @@ it("navega por mês e exibe apenas as receitas e despesas previstas do período"
   await user.click(screen.getByRole("button", { name: "Início" }));
   await user.click(screen.getByRole("button", { name: "Mês anterior" }));
   expect(screen.getByRole("region", { name: "Saldo disponível hoje" })).toHaveTextContent(/R\$\s1\.000,00/);
-  expect(screen.getByText("Receitas recebidas no mês")).toBeVisible();
+  expect(screen.getByText("Meus gastos no mês")).toBeVisible();
 });
 
-it("soma no Início os gastos manuais do mês por vencimento no crédito e por data à vista", async () => {
+it("filtra a origem no extrato e separa caixa, cartão e previsões sem duplicar gastos no Início", async () => {
   const today = financialDate();
   const next = addMonths(monthOf(today), 1);
   const ledger: Ledger = {
@@ -80,7 +77,7 @@ it("soma no Início os gastos manuais do mês por vencimento no crédito e por d
       { id: "cash", kind: "account", name: "Conta", included: true, balance: 100_000 },
       { id: "card", kind: "card", name: "Cartão", included: true },
     ],
-    bills: [], pendingCardPurchases: [],
+    bills: [],
     movements: [
       { id: "credit", origin: "manual", instrumentId: "card", kind: "purchase", owner: "me", status: "posted",
         description: "Compra para a próxima fatura", amount: 3_450, date: today, due: `${next}-10` },
@@ -98,15 +95,20 @@ it("soma no Início os gastos manuais do mês por vencimento no crédito e por d
   };
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
   render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
-  const totals = within(await screen.findByRole("region", { name: "Gastos manuais do mês" }));
-  expect(totals.getByText("Total").parentElement).toHaveTextContent(/R\$\s25,25/);
-  expect(totals.getByText("Crédito").parentElement).toHaveTextContent(/R\$\s0,00/);
-  expect(totals.getByText("À vista / débito").parentElement).toHaveTextContent(/R\$\s25,25/);
-
-  await userEvent.setup().click(screen.getByRole("button", { name: "Próximo mês" }));
-  expect(totals.getByText("Total").parentElement).toHaveTextContent(/R\$\s69,75/);
-  expect(totals.getByText("Crédito").parentElement).toHaveTextContent(/R\$\s34,50/);
-  expect(totals.getByText("À vista / débito").parentElement).toHaveTextContent(/R\$\s35,25/);
+  const user = userEvent.setup();
+  await screen.findByText("Meus gastos no mês");
+  expect(screen.queryByText("Gastos manuais do mês")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", {name: "Movimentações"}));
+  const totals = screen.getByRole("status");
+  expect(totals).toHaveTextContent("Saídas realizadasR$ 95,25");
+  await user.selectOptions(screen.getByLabelText("Origem"), "manual");
+  expect(totals).toHaveTextContent("Saídas realizadasR$ 25,25");
+  expect(totals).toHaveTextContent("Gastos no crédito após estornos · R$ 34,50");
+  expect(screen.queryByText("Compra importada")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", {name: "Próximo mês"}));
+  expect(totals).toHaveTextContent("Saídas previstas · R$ 34,50");
+  await user.selectOptions(screen.getByLabelText("Origem"), "legacy");
+  expect(totals).toHaveTextContent("Saídas previstas · R$ 10,00");
 });
 
 it("percorre meses passados e futuros em Movimentações com o mesmo seletor do Início", async () => {
@@ -115,7 +117,7 @@ it("percorre meses passados e futuros em Movimentações com o mesmo seletor do 
   const next = addMonths(month, 1);
   const ledger: Ledger = {
     instruments: [{ id: "cash", kind: "account", name: "Conta", included: true }],
-    bills: [], pendingCardPurchases: [],
+    bills: [],
     movements: [
       { id: "past", instrumentId: "cash", date: `${previous}-05`, kind: "expense", description: "Despesa anterior",
         amount: 100, owner: "me", status: "posted" },
@@ -149,17 +151,17 @@ it("percorre meses passados e futuros em Movimentações com o mesmo seletor do 
   expect(screen.getByText("Despesa futura")).toBeVisible();
 });
 
-it("soma todos os resultados do extrato antes de limitar a lista e recalcula ao filtrar", async () => {
+it("calcula as entradas, saídas e variação antes de paginar e recalcula ao filtrar", async () => {
   const month = monthOf(financialDate());
   const ledger: Ledger = {
     instruments: [{ id: "cash", kind: "account", name: "Conta", included: true }],
-    bills: [], pendingCardPurchases: [],
+    bills: [],
     movements: [
       ...Array.from({ length: 31 }, (_, index): Movement => ({
-        id: `expense-${index}`, instrumentId: "cash", date: `${month}-05`, kind: "expense",
+        id: `expense-${index}`, instrumentId: "cash", date: `${month}-01`, kind: "expense",
         description: `Despesa ${index + 1}`, amount: 101, owner: "me", status: "posted",
       })),
-      { id: "income", instrumentId: "cash", date: `${month}-06`, kind: "income", description: "Receita",
+      { id: "income", instrumentId: "cash", date: `${month}-01`, kind: "income", description: "Receita",
         amount: 220, owner: "me", status: "posted" },
       { id: "past", instrumentId: "cash", date: `${addMonths(month, -1)}-05`, kind: "expense",
         description: "Despesa em conciliação", amount: 9_900, owner: "me", status: "posted", review: "match" },
@@ -172,8 +174,10 @@ it("soma todos os resultados do extrato antes de limitar a lista e recalcula ao 
   await user.click(screen.getByRole("button", { name: "Movimentações" }));
 
   const total = screen.getByRole("status");
-  expect(within(total).getByText("Total dos resultados")).toBeVisible();
-  expect(total).toHaveTextContent(/R\$\s33,51/);
+  expect(screen.queryByText("Total dos resultados")).not.toBeInTheDocument();
+  expect(total).toHaveTextContent("Entradas realizadasR$ 2,20");
+  expect(total).toHaveTextContent("Saídas realizadasR$ 31,31");
+  expect(total).toHaveTextContent("Variação de caixa-R$ 29,11");
   await user.selectOptions(screen.getByLabelText("Tipo", { exact: true }), "expense");
   expect(total).toHaveTextContent(/R\$\s31,31/);
   expect(screen.queryByText("Despesa 31")).not.toBeInTheDocument();
@@ -194,7 +198,7 @@ it("mostra cada parcela no extrato do mês em que vence, mesmo com a mesma data 
   const installments = installmentSchedule(26_184, 3, `${month}-10`, 10);
   const ledger: Ledger = {
     instruments: [{ id: "card", kind: "card", name: "Gold", included: true }],
-    bills: [], pendingCardPurchases: [],
+    bills: [],
     movements: installments.map((part) => ({ ...part, id: `purchase:${part.installment.index}`,
       group: "purchase", instrumentId: "card", description: "Compra parcelada", date: purchasedOn,
       kind: "purchase", origin: "manual", owner: "me", status: "posted" })),
@@ -237,7 +241,7 @@ it("edita a data inicial da série a partir de uma ocorrência e abre o novo per
   const corrected = `${addMonths(month, -2)}-18`;
   const ledger: Ledger = {
     instruments: [{ id: "cash", kind: "account", name: "Conta", included: true, balance: 30_000 }],
-    bills: [], pendingCardPurchases: [],
+    bills: [],
     movements: [
       { id: "rent", instrumentId: "cash", kind: "expense", amount: 5_000, description: "Aluguel",
         origin: "manual", owner: "me", status: "posted", date: original, repeat: { every: 1 } },
@@ -257,7 +261,7 @@ it("edita a data inicial da série a partir de uma ocorrência e abre o novo per
   vi.stubGlobal("fetch", fetcher);
   render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
   const user = userEvent.setup();
-  await screen.findByText("Nenhuma compra pendente.");
+  await screen.findByText("Nenhuma compra a identificar.");
   await user.click(screen.getByRole("button", { name: "Movimentações" }));
   await user.click(screen.getByRole("button", { name: /Editar data.*Aluguel/ }));
   const dialog = within(screen.getByRole("dialog", { name: "Editar data" }));
@@ -322,12 +326,12 @@ it("mostra todos os cartões cadastrados, inclusive sem fatura ou vinculados a o
       { id: "connected", kind: "card", name: "Cartão principal", included: true, institution: "nubank" },
       { id: "linked", kind: "card", name: "Cartão antigo", included: false, replacementId: "connected" },
     ],
-    bills: [], movements: [], pendingCardPurchases: [],
+    bills: [], movements: [],
   };
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
   render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
   const user = userEvent.setup();
-  await screen.findByText("Nenhuma compra pendente.");
+  await screen.findByText("Nenhuma compra a identificar.");
   await user.click(screen.getByRole("button", { name: "Cartões" }));
 
   const manual = screen.getByRole("heading", { name: "Cartão viagem" }).closest(".ledger-card-face");
@@ -339,44 +343,31 @@ it("mostra todos os cartões cadastrados, inclusive sem fatura ou vinculados a o
   expect(screen.queryByRole("heading", { name: "Conta corrente" })).not.toBeInTheDocument();
 });
 
-it("separa a fatura do banco e registra a compra pendente somente sob escolha do usuário", async () => {
+it("mostra a compra e a fatura bancária sem registrar a compra duas vezes", async () => {
   const due = `${addMonths(monthOf(financialDate()), 1)}-10`;
   const ledger: Ledger = {
     instruments: [{ id: "gold", kind: "card", name: "Gold", included: true, institution: "nubank" }],
     bills: [{ id: "reported", cardId: "gold", due, total: 125_000 }],
-    movements: [],
-    pendingCardPurchases: [{ id: "pending", instrumentId: "gold", description: "Compra do cartão", kind: "purchase",
-      status: "posted", owner: "unknown", amount: 3_450, date: financialDate(), due }],
+    movements: [{ id: "pending", instrumentId: "gold", description: "Compra do cartão", kind: "purchase",
+      origin: "bank", billId: "reported", status: "posted", owner: "unknown", amount: 3_450, date: financialDate(), due }],
   };
-  vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
-    if (init.method === "PUT") {
-      expect(path).toBe("/api/ledger/card-purchases/pending/review");
-      expect(JSON.parse(String(init.body))).toEqual({ action: "register", amount: 3_450, due });
-      ledger.movements = [{ ...ledger.pendingCardPurchases![0], origin: "manual", owner: "me" }];
-      ledger.pendingCardPurchases = [];
-      return new Response(null, { status: 204 });
-    }
-    return Response.json(ledger);
-  }));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
   render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
   const user = userEvent.setup();
-  const register = await screen.findByRole("button", { name: "Registrar no orçamento" });
-  expect(screen.getByText("Despesas pagas no mês").closest("summary")).toHaveTextContent("R$ 0,00");
-  await user.click(register);
-  await screen.findByText("Nenhuma compra pendente.");
-  expect(screen.getByText("Despesas pagas no mês").closest("summary")).toHaveTextContent("R$ 0,00");
+  await screen.findByText("Compras a identificar · 1");
+  expect(screen.queryByText("Registrar no orçamento")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Cartões" }));
-  expect(screen.getByText(/Total informado pelo banco/)).toHaveTextContent("R$ 1.250,00");
-  expect(screen.getByText(/Lançamentos do orçamento/)).toHaveTextContent("R$ 34,50");
+  expect(screen.getByText(/Fatura atual/)).toHaveTextContent("R$ 1.250,00");
+  expect(screen.getByText("A identificar", { selector: "dt" }).parentElement).toHaveTextContent("R$ 34,50");
 });
 
-it("mostra só Receita e Despesa e vincula o pagamento à fatura na ficha de despesa", async () => {
+it("vincula o pagamento à fatura pelo tipo de lançamento", async () => {
   const ledger: Ledger = {
     instruments: [
       { id: "cash", kind: "account", name: "Conta", included: true, balance: 30_000 },
       { id: "gold", kind: "card", name: "Gold", included: true },
     ],
-    bills: [], movements: [], pendingCardPurchases: [],
+    bills: [], movements: [],
   };
   const fetcher = vi.fn(async (path: string, init: RequestInit) => {
     if (init.method === "POST") {
@@ -393,9 +384,7 @@ it("mostra só Receita e Despesa e vincula o pagamento à fatura na ficha de des
   await user.click(await screen.findByRole("button", { name: "Novo lançamento" }));
   const form = within(screen.getByRole("dialog"));
   const type = form.getByLabelText("Tipo de lançamento");
-  expect(within(type).getAllByRole("option").map((item) => item.textContent)).toEqual(["Receita", "Despesa"]);
-  await user.selectOptions(type, "expense");
-  await user.selectOptions(form.getByLabelText("Forma de pagamento"), "bill-payment");
+  await user.selectOptions(type, "bill-payment");
   await user.type(form.getByRole("textbox", { name: /Descrição/ }), "Pagamento Gold");
   await user.type(form.getByRole("textbox", { name: /Valor/ }), "100,00");
   const due = form.getByLabelText(/Vencimento da fatura/);
@@ -424,11 +413,9 @@ it("destaca o saldo selecionado e recolhe os detalhes e a projeção no Início"
   expect(within(balance).getByText("Reserva")).toBeVisible();
   expect(within(balance).getByText(/Fora da projeção/)).toBeVisible();
 
-  const chart = screen.getByText("Evolução do saldo", { selector: "summary" });
-  expect(chart.closest("details")).not.toHaveAttribute("open");
-  await user.click(chart);
-  expect(screen.getByRole("img", { name: "Evolução do saldo projetado mês a mês" })).toBeVisible();
+  expect(screen.queryByText("Evolução do saldo")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Ver projeção completa" }));
+  expect(screen.getByRole("img", { name: "Evolução do saldo projetado mês a mês" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "Futuro", level: 1 })).toBeVisible();
   expect(screen.getByLabelText("Horizonte da projeção")).toBeVisible();
 });
@@ -485,7 +472,7 @@ it("encaminha uma fatura vencida para revisão e atualiza o painel quando ela é
   render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Conferir faturas" }));
-  await user.click(screen.getByText("Restante em revisão"));
+  expect(screen.getByText("Restante em revisão").closest("details")).toHaveAttribute("open");
   await user.type(screen.getByRole("textbox", { name: /Valor em aberto no banco/ }), "0");
   await user.click(screen.getByRole("button", { name: "Confirmar valor em aberto" }));
   await screen.findByText("Alteração salva.");
@@ -534,4 +521,81 @@ it("identifica em um toque e desfaz sem registrar uma segunda compra", async () 
   await user.click(screen.getByRole("button", { name: "Desfazer identificação" }));
   await screen.findByRole("button", { name: "Pai" });
   expect(ledger.movements[0].owner).toBe("unknown");
+});
+
+it("centraliza avisos sem repetir o atalho de compras e abre as revisões de qualquer mês", async () => {
+  const today = financialDate();
+  const ledger: Ledger = {
+    instruments: [{ id: "cash", name: "Conta", kind: "account", included: true, balance: 30_000 }],
+    bills: [],
+    movements: [
+      { id: "unknown", instrumentId: "cash", date: today, kind: "purchase", owner: "unknown",
+        description: "Padaria", amount: 1_000, status: "posted" },
+      { id: "duplicate", instrumentId: "cash", date: "2020-01-01", kind: "expense", owner: "me",
+        description: "Academia", amount: 2_000, status: "posted", review: "match" },
+    ],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  const panel = await screen.findByRole("region", { name: "Pendências" });
+  expect(screen.getAllByText(/Compras a identificar/)).toHaveLength(1);
+  expect(within(panel).getByText("Possíveis duplicidades · 1")).toBeVisible();
+  await user.click(within(panel).getByRole("button", { name: "Abrir revisões" }));
+  expect(screen.getByRole("checkbox", { name: /conciliações pendentes/ })).toBeChecked();
+  expect(screen.getByText("Academia")).toBeVisible();
+  expect(screen.getByRole("button", { name: "São diferentes" })).toBeVisible();
+  expect(screen.queryByText("Padaria")).not.toBeInTheDocument();
+});
+
+it("mantém a previsão do Início independente da simulação de repasses", async () => {
+  const today = financialDate();
+  const ledger: Ledger = {
+    instruments: [{ id: "cash", name: "Conta", kind: "account", included: true, balance: 20_000 }],
+    bills: [],
+    movements: [
+      { id: "bill", instrumentId: "cash", date: today, kind: "expense", owner: "me",
+        description: "Manutenção", amount: 30_000, status: "planned" },
+      { id: "pix", instrumentId: "cash", date: today, kind: "reimbursement", owner: "mother",
+        description: "Pix combinado", amount: 15_000, status: "planned" },
+    ],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(ledger)));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  expect(await screen.findByText(/Risco de saldo negativo em/)).toHaveTextContent("-R$ 100,00");
+  await user.click(screen.getByRole("button", { name: "Ver projeção completa" }));
+  expect(screen.getAllByText("Manutenção")).toHaveLength(1);
+  await user.click(screen.getByLabelText("Incluir repasses programados"));
+  expect(screen.getByText("Saldo final").parentElement).toHaveTextContent("R$ 50,00");
+  await user.click(screen.getByRole("button", { name: "Início" }));
+  expect(screen.getByText("Saldo previsto no fim do mês").parentElement).toHaveTextContent("-R$ 100,00");
+});
+
+it("só lê o orçamento anterior ao revisar a importação e confirma com a revisão exibida", async () => {
+  const previous = createEmptyState("2026-10");
+  const local = createEmptyState("2026-11");
+  const calls: string[] = [];
+  let payload;
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
+    if (path === "/api/ledger") return Response.json({ instruments: [], bills: [], movements: [] });
+    if (path !== "/api/budget") throw new Error("Requisição inesperada");
+    calls.push(init.method!);
+    if (init.method === "GET") return Response.json({ state: previous, revision: 7, financeV2: true });
+    payload = JSON.parse(String(init.body));
+    return Response.json({ state: local, revision: 8, financeV2: true });
+  }));
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }}
+    legacyBudget={local} onLogout={async () => {}} />);
+  const user = userEvent.setup();
+  await screen.findByText("Saldo disponível hoje");
+  await user.click(screen.getByRole("button", { name: "Configurações" }));
+  await user.click(screen.getByText("Importar dados da versão anterior"));
+  expect(calls).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Revisar dados antigos deste navegador" }));
+  const confirm = await screen.findByRole("button", { name: "Confirmar importação legada" });
+  expect(calls).toEqual(["GET"]);
+  await user.click(confirm);
+  expect(calls).toEqual(["GET", "PUT"]);
+  expect(payload).toEqual({ state: local, revision: 7 });
 });

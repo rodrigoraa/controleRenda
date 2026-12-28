@@ -85,7 +85,6 @@ export type Ledger = {
   batches?: {id:string; count:number; created:string}[];
   muted?: AlertKey[];
   pushKey?: string;
-  pendingCardPurchases?: Movement[];
   bankSync?: { enabled: boolean; checkedAt: string | null; sources: Pick<BankResult, "institution" | "status" | "providerUpdatedAt">[] };
 };
 
@@ -135,7 +134,7 @@ export function assignPurchaseOwner(rows: Movement[], id: string, owner: Owner) 
   );
 }
 
-function cashEffect(row: Movement, accountId: string) {
+export function cashEffect(row: Movement, accountId: string) {
   if (row.kind === "transfer" && row.toInstrumentId === accountId) return row.amount;
   if (row.instrumentId !== accountId) return 0;
   if (row.direction !== undefined) return row.amount * row.direction;
@@ -188,20 +187,9 @@ export function expandMovements(rows: Movement[], through: string) {
 export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 12 = 6, withReimbursements = false) {
   const month = monthOf(today);
   const through = dateInMonth(addMonths(month, horizon - 1), 31);
-  const activeRows = expandMovements(ledger.movements.filter(row => !row.provisional), through).filter((row) => row.status !== "cancelled");
-  const rows = activeRows.filter((row) => !row.linkedTo);
+  const rows = expandMovements(ledger.movements.filter(row => !row.provisional), through)
+    .filter(row => row.status !== "cancelled" && !row.linkedTo);
   const instruments = new Map(ledger.instruments.map((item) => [item.id, item]));
-  const manualExpensesByMonth = new Map<string, { credit: number; cash: number }>();
-  for (const row of activeRows) {
-    const fromManualEntry = row.origin === "manual" || (row.origin === "legacy" && row.id.startsWith("legacy:"));
-    if (row.batch || !fromManualEntry || (row.kind !== "purchase" && row.kind !== "expense") || row.direction === 1) continue;
-    const credit = instruments.get(row.instrumentId)?.kind === "card";
-    const period = monthOf(credit ? row.due ?? row.date : row.date);
-    const totals = manualExpensesByMonth.get(period) ?? { credit: 0, cash: 0 };
-    if (credit) totals.credit += row.amount;
-    else totals.cash += row.amount;
-    manualExpensesByMonth.set(period, totals);
-  }
   const accounts = ledger.instruments.filter((item) => item.kind === "account").map((account) => balanceFor(account, rows, today));
   const selected = accounts.filter((account) => account.included);
   const selectionRequired = selected.some((account) => account.institution) &&
@@ -211,7 +199,7 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
   const invoiceRows = new Map<string, { id: string; cardId: string; due: string; reported?: number;
     payments?: LedgerBill["payments"]; remainingReview?: LedgerBill["remainingReview"]; rows: Movement[] }>();
   const reportedByDue = new Map<string, string[]>();
-  for (const bill of ledger.pendingCardPurchases === undefined ? ledger.bills : []) {
+  for (const bill of ledger.bills) {
     invoiceRows.set(bill.id, { id: bill.id, cardId: bill.cardId, due: bill.due, reported: bill.total, payments: bill.payments,
       remainingReview: bill.remainingReview, rows: [] });
     const key = `${bill.cardId}:${bill.due}`;
@@ -341,7 +329,6 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
       }
     }
     return { month: period, opening, closing: running, lowest, lowestOn, items, incomplete,
-      manualExpenses: manualExpensesByMonth.get(period) ?? { credit: 0, cash: 0 },
       inflows: sum(items, (item) => Math.max(0, item.amount)),
       outflows: sum(items, (item) => Math.max(0, -item.amount)) };
   });
@@ -350,11 +337,6 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
     monthOf(row.date) === month && (row.status === "posted" ||
       (row.status === "pending" && instruments.get(row.instrumentId)?.kind === "card")));
   const spendingAmount = (row: Movement) => row.kind === "refund" ? -row.amount : row.amount;
-  const cashEntries = ledger.pendingCardPurchases === undefined ? [] : rows
-    .filter((row) => row.status === "posted" && row.date <= today && monthOf(row.date) === month)
-    .map((row) => ({ row, amount: sum(selected, (account) => cashEffect(row, account.id)) }));
-  const cashIncome = cashEntries.filter((entry) => entry.amount > 0 && entry.row.kind === "income");
-  const cashExpenses = cashEntries.filter((entry) => entry.amount < 0);
   return { available, accounts, bills, billsAwaitingReview, months, receivables, selectionRequired,
     pendingOwner: [...ledger.movements.filter(row => row.provisional && !row.linkedTo && row.status !== "cancelled"), ...rows].filter((row) => row.kind === "purchase" && row.owner === "unknown" && row.status !== "planned"),
     spent: sum(spending, spendingAmount),
@@ -362,7 +344,5 @@ export function calculateLedger(ledger: Ledger, today: string, horizon: 3 | 6 | 
     unassigned: sum(spending.filter((row) => row.owner === "unknown"), spendingAmount),
     receivable: sum(receivables, (item) => item.outstanding),
     spending,
-    cashMonth: { income: sum(cashIncome, (entry) => entry.amount), expenses: sum(cashExpenses, (entry) => -entry.amount),
-      incomeRows: cashIncome.map(({ row }) => row), expenseRows: cashExpenses.map(({ row }) => row) },
   };
 }

@@ -103,10 +103,9 @@
 .ledger-balance-accounts { grid-area: 1 / 2 / 3; }
 .ledger-disclosure > summary { cursor: pointer; font-weight: 650; }
 .ledger-home-details { display: grid; gap: 12px; min-width: 0; }
-.ledger-metric summary { padding: 16px; min-height: 98px; }
-.ledger-metric summary > span { font-size: .87rem; color: var(--cr-muted); }
-.ledger-metric summary > small { display: block; margin-top: 4px; color: var(--cr-muted); }
-.ledger-metric summary > strong { display: block; font-family: var(--cr-display); font-size: 1.45rem; margin-top: 6px; overflow-wrap: anywhere; }
+.ledger-metric summary, .ledger-summary { padding: 16px; min-height: 98px; }
+.ledger-metric summary > span, .ledger-summary > span { font-size: .87rem; color: var(--cr-muted); }
+.ledger-metric summary > strong, .ledger-summary > strong { display: block; font-family: var(--cr-display); font-size: 1.45rem; margin-top: 6px; overflow-wrap: anywhere; }
 .ledger-metric-details { padding: 0 16px 14px; }
 .ledger-panel { padding: 20px; }
 .ledger-panel h2 { font-size: 1.16rem; margin: 0 0 10px; }
@@ -182,24 +181,32 @@
 .ledger-review { max-width: 500px; background: var(--cr-canvas); border-radius: 9px; padding: 8px 10px; }
 .ledger-review summary, .ledger-form summary, .ledger-bill summary, .ledger-metric summary { cursor: pointer; }
 .ledger-review-toggle { margin: 16px 0; }
-.ledger-movements-total {
+.ledger-statement-summary {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--cr-tint);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ledger-statement-summary .ledger-results { margin: 0; }
+.ledger-statement-summary dd { font-family: var(--cr-display); font-size: 1.15rem; }
+.ledger-statement-summary .ledger-net dd { color: var(--cr-primary); }
+.ledger-statement-summary .ledger-net.is-negative dd { color: var(--cr-danger); }
+.ledger-statement-summary small, .ledger-task small { display: block; color: var(--cr-muted); }
+.ledger-risk { grid-column: 1 / -1; margin-top: 8px; color: var(--cr-danger); }
+.ledger-task, .ledger-open-bills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 4px 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--cr-tint);
 }
-.ledger-movements-total strong {
-  margin-inline-start: auto;
-  color: var(--cr-primary);
-  font-family: var(--cr-display);
-  font-size: 1.2rem;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
+.ledger-open-bills { cursor: pointer; font: inherit; color: inherit; font-weight: 650; }
+.ledger-task { padding: 8px 0; border-bottom: 1px solid var(--cr-border); }
+.ledger-panel h3 { font-size: 1rem; margin: 12px 0 6px; }
+#identificar > .ledger-link { display: block; }
 .ledger-projection-controls { align-items: end; }
 .ledger-projection-controls .mantine-Checkbox-root { padding-bottom: 10px; }
 .ledger-bill { border-top: 1px solid var(--cr-border); padding: 14px 0; }
@@ -234,14 +241,14 @@
   .ledger-metrics { gap: 8px; }
   .ledger-panel.ledger-balance { grid-template-columns: minmax(0, 1fr); }
   .ledger-balance-accounts { grid-area: auto; margin-top: 6px; }
-  .ledger-metric summary { min-height: 80px; padding: 12px; }
-  .ledger-metric summary > strong { font-size: 1.2rem; }
+  .ledger-metric summary, .ledger-summary { min-height: 80px; padding: 12px; }
+  .ledger-metric summary > strong, .ledger-summary > strong { font-size: 1.2rem; }
   .ledger-panel { padding: 14px; }
   .ledger-chart svg { height: 135px; }
 }
 .quick-owners {display:flex;flex-wrap:wrap;gap:8px}
 .quick-owners button {min-height:44px;max-width:100%}
-#identificar {scroll-margin-top:90px}
+#identificar, .ledger-bill, details[data-movement-review] { scroll-margin-top: 90px; }
 .ledger-panel, .ledger-movements li, .ledger-row-title span {min-width:0;overflow-wrap:anywhere}
 .ledger-panel input[type=file] {max-width:100%}
 .statement-rows {display:grid;gap:14px;max-height:48dvh;overflow:auto}

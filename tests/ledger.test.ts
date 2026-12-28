@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assignPurchaseOwner, balanceFor, calculateLedger, splitCents, type Ledger, type Movement } from "../src/lib/ledger";
+import { movementOrigin, summarizeStatement } from "../src/lib/statement-summary";
 import { legacyLedger } from "../src/lib/ledger-legacy";
 import { createEmptyState } from "../src/lib/validation";
 
@@ -32,18 +33,18 @@ describe("controle unificado", () => {
     expect(read(tx, { ...payment, amount: 60_000 }).bills[0].outstanding).toBe(0);
   });
 
-  it("no modo de revisão conta a despesa só quando o pagamento sai da conta", () => {
+  it("no extrato conta a saída somente quando a conta paga a fatura", () => {
     const futureDue = "2027-01-10";
     const tx = purchase({ instrumentId: "card", owner: "me", due: futureDue });
     const income = purchase({ id: "salary", kind: "income", amount: 25_000, owner: "me" });
-    const ledger = { ...base, pendingCardPurchases: [], movements: [tx, income] };
+    const ledger = { ...base, movements: [tx, income] };
     const before = calculateLedger(ledger, today, 3);
-    expect(before.cashMonth).toMatchObject({ income: 25_000, expenses: 0 });
+    expect(summarizeStatement(ledger.movements, ledger.instruments, today)).toMatchObject({ incoming: 25_000, outgoing: 0, credit: 60_000 });
     expect(before.months[1].outflows).toBe(60_000);
 
     const payment = purchase({ id: "pay", kind: "bill-payment", cardId: "card", due: futureDue, amount: 60_000 });
     const after = calculateLedger({ ...ledger, movements: [...ledger.movements, payment] }, today, 3);
-    expect(after.cashMonth).toMatchObject({ income: 25_000, expenses: 60_000 });
+    expect(summarizeStatement([...ledger.movements, payment], ledger.instruments, today)).toMatchObject({ incoming: 25_000, outgoing: 60_000 });
     expect(after.available).toBe(265_000);
     expect(after.months[1].outflows).toBe(0);
   });
@@ -152,7 +153,7 @@ describe("controle unificado", () => {
   it("inclui o valor integral da compra recorrente uma vez em cada fatura", () => {
     const subscription = purchase({ id: "subscription", instrumentId: card.id, owner: "mother", amount: 4_299,
       date: "2026-12-05", due: "2026-12-31", billId: "first-statement", repeat: { every: 1, until: "2027-02-05" } });
-    const ledger = { ...base, pendingCardPurchases: [], movements: [subscription] };
+    const ledger = { ...base, movements: [subscription] };
     const data = calculateLedger(ledger, today, 6);
     expect(data.bills.map(({ due, total, rows }) => ({ due, total, count: rows.length }))).toEqual([
       { due: "2026-12-31", total: 4_299, count: 1 },
@@ -189,5 +190,61 @@ describe("controle unificado", () => {
     expect(data.accounts.map((a) => a.amount)).toEqual([240_000, 60_000]);
     expect(balanceFor({ ...cash, balance: null }, [], today).amount).toBeNull();
     expect(balanceFor({ ...cash, institution: "nubank", balanceOn: "2026-12-01" }, [], today).stale).toBe(true);
+  });
+});
+
+describe("resumo dos resultados do extrato", () => {
+  it("distingue arquivo, banco, aviso e versão anterior de um lançamento manual", () => {
+    expect([
+      purchase({ origin: "manual" }), purchase({ origin: "manual", batch: "file1" }),
+      purchase({ origin: "bank" }), purchase({ origin: "manual", provisional: "wallet" }),
+      purchase({ origin: "legacy" }),
+    ].map(movementOrigin)).toEqual(["manual", "file", "bank", "capture", "legacy"]);
+  });
+
+  it("considera uma vez o pagamento da fatura registrado na conta e no cartão", () => {
+    const rows = [
+      purchase({ kind: "bill-payment", cardId: "card", direction: -1 }),
+      purchase({ id: "receipt", kind: "bill-payment", instrumentId: "card", direction: 1 }),
+    ];
+    expect(summarizeStatement(rows, base.instruments, today)).toMatchObject({
+      net: -60_000, outgoing: 60_000, incoming: 0, credit: 0,
+    });
+  });
+
+  it("separa pagamentos, estornos e previsões sem contar avisos ou registros inativos", () => {
+    const rows = [
+      purchase({ id: "salary", kind: "income", amount: 300_000 }),
+      purchase({ id: "rent", kind: "expense", amount: 120_000 }),
+      purchase({ id: "shop", amount: 10_000 }),
+      purchase({ id: "pix", kind: "reimbursement", amount: 5_000 }),
+      purchase({ id: "pharmacy", instrumentId: "card", amount: 20_000 }),
+      purchase({ id: "refund", instrumentId: "card", kind: "refund", amount: 1_000 }),
+      purchase({ id: "service", status: "planned", amount: 200_000 }),
+      purchase({ id: "payment", instrumentId: "card", kind: "bill-payment", direction: 1 }),
+      purchase({ id: "future", kind: "income", date: "2026-12-30", amount: 90_000 }),
+      purchase({ id: "notice", provisional: "wallet" }),
+      purchase({ id: "duplicate", linkedTo: "shop" }),
+      purchase({ id: "cancel", status: "cancelled" }),
+      purchase({ id: "pending", status: "pending" }),
+    ];
+    expect(summarizeStatement(rows, base.instruments, today)).toMatchObject({
+      incoming: 305_000, outgoing: 130_000, net: 175_000, credit: 19_000,
+      plannedIn: 90_000, plannedOut: 200_000, pending: 1,
+    });
+  });
+
+  it("compensa transferências entre contas e respeita o filtro de uma única conta", () => {
+    const instruments = [cash, { ...cash, id: "second" }];
+    const transfer = purchase({ kind: "transfer", toInstrumentId: "second" });
+    const pair = [purchase({ kind: "transfer", direction: -1 }),
+      purchase({ id: "other", kind: "transfer", instrumentId: "second", direction: 1 })];
+    for (const rows of [[transfer], pair]) {
+      expect(summarizeStatement(rows, instruments, today)).toMatchObject({
+        incoming: 0, outgoing: 0, transfers: 0, net: 0, hasTransfers: true,
+      });
+      expect(summarizeStatement(rows, instruments, today, "cash").net).toBe(-60_000);
+      expect(summarizeStatement(rows, instruments, today, "second").net).toBe(60_000);
+    }
   });
 });

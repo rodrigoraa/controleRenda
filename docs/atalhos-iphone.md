@@ -1,6 +1,6 @@
 # Apple Pay no Controle Renda pelo Atalhos do iPhone
 
-Ao aproximar o iPhone para pagar, você pode enviar um **aviso provisório** ao Controle Renda. Abra **Início → Compras a identificar** e toque na pessoa. Quando a compra chegar pelo banco, confirme o vínculo para aproveitar a identificação.
+Ao aproximar o iPhone para pagar, você pode enviar um **aviso provisório** ao Controle Renda. Abra **Início → Pendências → Compras a identificar** e toque na pessoa. Quando a compra chegar pelo banco, confirme o vínculo para aproveitar a identificação.
 
 O aviso sozinho não altera o saldo, a fatura ou os valores a receber. Se uma compra aparecer apenas pelo banco, identifique a pessoa diretamente na linha bancária.
 
@@ -89,7 +89,7 @@ Para conferir o formato, este é um exemplo do corpo que o Atalhos deve montar. 
 
 1. Toque no botão de executar ▶︎ no editor. Se o iPhone pedir permissão de rede, confira o domínio antes de permitir.
 2. Em caso de sucesso o servidor retorna **204**, sem texto. Abra novamente o Controle Renda ou recarregue a página.
-3. Em **Início → Compras a identificar**, procure **TESTE ATALHO · R$ 1,23** com indicação de compra provisória.
+3. Em **Início → Pendências → Compras a identificar**, procure **TESTE ATALHO · R$ 1,23** com indicação de compra provisória.
 4. Toque em **Dispensar aviso provisório**. Se já escolheu uma pessoa, abra **Movimentações** no mês do teste para encontrar a linha. Não vincule o teste a uma compra do banco.
 5. **Antes de usar de verdade**, remova o campo `merchant` com o texto de teste e substitua o número fixo conforme a próxima seção.
 
@@ -132,7 +132,7 @@ Se o cartão for múltiplo e você não souber a modalidade, omita `method` e `i
 
 ## 7. Identifique e vincule a compra
 
-1. Em **Início → Compras a identificar**, escolha **Eu**, uma pessoa cadastrada ou **Outra pessoa**. Para corrigir a última escolha, toque em **Desfazer identificação**.
+1. Em **Início → Pendências → Compras a identificar**, escolha **Eu**, uma pessoa cadastrada ou **Outra pessoa**. Para corrigir a última escolha, toque em **Desfazer identificação**.
 2. Quando a compra oficial chegar, procure **Vincular a…** na linha do banco. Confira valor, cartão, estabelecimento e horário. Toque para confirmar que se trata da mesma compra.
 3. Se não encontrar a sugestão no Início, abra **Movimentações → Mostrar conciliações pendentes de qualquer período**. Em **Possível duplicidade**, escolha a movimentação e toque em **Vincular**. Se forem compras distintas, toque em **São diferentes**. Para corrigir um vínculo feito por engano, use **Desfazer conciliação**.
 4. Confira que a compra oficial herdou o responsável. No débito, confira a conta. No crédito, confira a fatura. Se outra pessoa for responsável, abra **A receber de outras pessoas**.

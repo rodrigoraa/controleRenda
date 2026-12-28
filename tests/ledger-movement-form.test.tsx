@@ -12,7 +12,7 @@ async function openMovementForm() {
       { id: "cash", kind: "account", name: "Conta", included: true },
       { id: "card", kind: "card", name: "Cartão", included: true, closingDay: 3, dueDay: 10 },
     ],
-    bills: [], movements: [], pendingCardPurchases: [],
+    bills: [], movements: [],
     people: [{ id: "person_ana", name: "Ana" }],
   };
   const save = vi.fn();
@@ -35,7 +35,7 @@ async function openMovementForm() {
   return { user, form: within(screen.getByRole("dialog")), save };
 }
 
-it("registra cinco parcelas iguais com o responsável escolhido no modo simplificado", async () => {
+it("registra cinco parcelas iguais com o responsável escolhido", async () => {
   const { user, form, save } = await openMovementForm();
   await user.type(form.getByLabelText(/Descrição/), "Compra parcelada");
   await user.selectOptions(form.getByLabelText("Forma de pagamento"), "credit");
@@ -56,6 +56,7 @@ it("registra cinco parcelas iguais com o responsável escolhido no modo simplifi
 
 it("seleciona a pessoa cadastrada no formulário e a salva como responsável pela despesa à vista", async () => {
   const { user, form, save } = await openMovementForm();
+  await user.selectOptions(form.getByLabelText("Tipo de lançamento"), "expense");
   await user.type(form.getByLabelText(/Descrição/), "Mercado");
   await user.type(form.getByRole("textbox", { name: /Valor/ }), "15,90");
   await user.click(form.getByRole("button", { name: "Adicionar pessoa" }));
