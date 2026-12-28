@@ -34,9 +34,8 @@ A seleção da conta legada indica que ela participa do controle. Para somar o s
 
 ## Pluggy e conciliação
 
-O leitor existente consulta MeuPluggy ao iniciar e a cada 15 minutos. O escopo mantém Nubank e Banco do Brasil para conta e cartão, e Mercado Pago para cartão. A V2 importa as linhas válidas da consulta antes do corte visual legado e usa hashes das chaves da conta, da transação e da fatura. Saldos indisponíveis preservam o último valor válido com alerta. Chaves de registros dispensados continuam excluídas.
+O servidor lê contas e cartões das três instituições conforme disponibilidade. Veja o [guia do Passport](open-finance.md) para consentimento, frequência, recuperação e webhooks. Uma consulta parcial não comprova ausência. A migration 014 unifica o orçamento mesmo para quem ativou a revisão exclusiva.
 
-- O polling preserva a janela de 32 dias, até três páginas e até seis contas por instituição. A consulta parcial não comprova ausência. Um pendente ausente de uma janela completa entra para revisão, sem exclusão automática. Mudanças ou exclusões antigas fora da janela exigem revisão. A entrega não configura webhooks do provedor.
 - Sem ID estável entre uma compra manual e outra bancária, o sistema sugere candidatos por instrumento, valor e período e pede revisão. Um novo Item Pluggy pode trazer novos IDs. A primeira seleção de novos instrumentos da mesma instituição exige conferência quando uma conexão anterior desapareceu.
 - Campos de cartão como vencimento, fechamento, faturas e parcelas variam por instituição. O Open Finance pode omitir o dia de fechamento, a soma de parcelas futuras e o identificador do grupo da compra. A V2 aceita agrupar parcelas conhecidas e completar parcelas futuras por valor e vencimento informados.
 - Pagamentos confirmados no ciclo seguinte são vinculados à fatura anterior quando há dois ciclos mensais consecutivos. A operação bancária sem vínculo de fatura continua em revisão. O saldo do cartão nunca é incluído no dinheiro disponível.
@@ -79,12 +78,6 @@ Use `scripts/reset-manual-finances.sql` para manter apenas as contas, cartões, 
 
 Faça um backup completo antes de aplicar. Passe `-v "account_email=$CONTA"` ao `psql` com `-X` e o arquivo na entrada padrão. Por padrão, o script mostra os quantitativos e termina com rollback. Acrescente `-v apply=on` para aplicar a exclusão. O script exige exatamente um orçamento e executa a limpeza em uma transação. O backup anterior pode recuperar os dados excluídos.
 
-### Começar do zero com revisão de compras dos cartões
+### Instalações que usavam revisão exclusiva
 
-A migration 012 permite ativar esse modo para um usuário. Após atualizar o aplicativo, acrescente `-v cards_only=on` à prévia. Com `-v apply=on`, o script também apaga as movimentações importadas e preserva os cartões conectados, as faturas informadas e a configuração do MeuPluggy. As contas bancárias deixam de entrar no orçamento. O usuário pode cadastrar uma conta manual para receitas, despesas e pagamentos.
-
-O corte é registrado no momento da limpeza. Compras anteriores ficam fora. Uma compra do dia da limpeza entra se o banco fornecer um horário posterior ao corte. Compras recebidas apenas com a data começam no dia seguinte.
-
-Em **Cartões**, os totais informados ficam disponíveis para consulta. Em **Início**, uma compra nova aparece em **Compras pendentes dos cartões**. Use **Registrar no orçamento** para criar um lançamento manual ou **Ignorar** para retirá-la da fila. A revisão confere o valor atual e uma segunda confirmação da mesma compra preserva o lançamento já criado. Faturas e pendências de consulta ficam fora dos cálculos do orçamento.
-
-Nesse modo, o cadastro oferece **Receita** e **Despesa**. Uma compra aprovada no cartão entra como previsão da fatura. Ao pagar, cadastre uma **Despesa** com a forma **Pagamento de fatura** e informe o cartão e o vencimento. Isso registra a saída efetiva e reduz o compromisso previsto da mesma fatura. Os indicadores de receitas e despesas do mês usam as entradas e saídas efetivas das contas selecionadas.
+A opção histórica `cards_only` do script de limpeza não ativa a nova automação. Não execute o script para atualizar. A migration 014 conserva o corte anterior em `automation_from`. Veja [automação e atualização segura](automacao.md).

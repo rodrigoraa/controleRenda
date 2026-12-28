@@ -239,3 +239,15 @@
   .ledger-panel { padding: 14px; }
   .ledger-chart svg { height: 135px; }
 }
+.quick-owners {display:flex;flex-wrap:wrap;gap:8px}
+.quick-owners button {min-height:44px;max-width:100%}
+#identificar {scroll-margin-top:90px}
+.ledger-panel, .ledger-movements li, .ledger-row-title span {min-width:0;overflow-wrap:anywhere}
+.ledger-panel input[type=file] {max-width:100%}
+.statement-rows {display:grid;gap:14px;max-height:48dvh;overflow:auto}
+.match-shortcut {height:auto;padding-block:10px}
+.match-shortcut .mantine-Button-label {white-space:normal;overflow-wrap:anywhere}
+.ledger-disclosure > .ledger-form {margin-top:1rem}
+.ledger-form {grid-template-columns:minmax(0,1fr)}
+.ledger-form > * {min-width:0}
+.ledger-form .mantine-Button-label {white-space:normal}

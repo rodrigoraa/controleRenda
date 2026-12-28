@@ -144,37 +144,20 @@ it("preserva a revisão do valor em aberto ao sincronizar e pede nova revisão s
   await expect(repo.reviewBillRemaining(id, invoice.id, 0, invoice.total, date)).rejects.toThrow("mudou");
 });
 
-it("acompanha cartões e só inclui no orçamento compras aprovadas após o corte", async () => {
+it("preserva o corte antigo, inclui débito e considera obrigações antes de identificar", async () => {
   const { id, email } = await user();
-  const other = await user();
   const card: Instrument = { id: "gold", kind: "card", name: "Gold", included: true, institution: "nubank" };
-  await pool.query("UPDATE budgets SET card_review_from='2026-12-02T15:00:00Z' WHERE user_id=$1", [id]);
+  await pool.query("UPDATE budgets SET automation_from='2026-12-02T15:00:00Z' WHERE user_id=$1", [id]);
   const fresh: Movement = { ...pending, id: "new-card-purchase", instrumentId: card.id, due: "2027-01-10" };
   const old = { ...fresh, id: "old-card-purchase", date: "2026-12-01" };
-  const ignored = { ...fresh, id: "ignored-card-purchase" };
-  const batch = { instruments: [bank, card], movements: [old, fresh, ignored, pending],
-    bills: [{ id: "bill", cardId: card.id, due: "2026-12-10", total: 125_000 }] };
+  const batch = { instruments: [bank, card], movements: [old, fresh, pending], bills: [] };
+  await Promise.all([repo.import(email, batch), repo.import(email, batch)]);
+  const before = calculateLedger(await repo.read(id, date), date);
+  expect(before.pendingOwner.map(row => row.id).sort()).toEqual([pending.id, fresh.id].sort());
+  expect(before.months[1].outflows).toBe(fresh.amount);
+  await repo.decide(id, date, fresh.id, { owner: "mother" });
   await repo.import(email, batch);
-  const before = await repo.read(id, date);
-  expect(before.instruments.map((item) => item.id)).toEqual([card.id]);
-  expect(before.bills[0].total).toBe(125_000);
-  expect(before.movements).toEqual([]);
-  expect(before.pendingCardPurchases?.map((row) => row.id).sort()).toEqual([ignored.id, fresh.id].sort());
-  expect(calculateLedger(before, date).months[0].outflows).toBe(0);
-  await expect(repo.reviewCardPurchase(other.id, fresh.id, "register", date, fresh.amount)).rejects.toThrow();
-  await repo.reviewCardPurchase(id, ignored.id, "ignore", date);
-  await Promise.all([repo.reviewCardPurchase(id, fresh.id, "register", date, fresh.amount),
-    repo.reviewCardPurchase(id, fresh.id, "register", date, fresh.amount)]);
-  await repo.import(email, batch);
-  const after = await repo.read(id, date);
-  expect(after.pendingCardPurchases).toEqual([]);
-  expect(after.movements).toMatchObject([{ origin: "manual", amount: fresh.amount, instrumentId: card.id }]);
-  expect(calculateLedger(after, date).months[1].outflows).toBe(fresh.amount);
-  await repo.remove(id, date, after.movements[0].id, "single");
-  await repo.import(email, batch);
-  const resynced = await repo.read(id, date);
-  expect(resynced.pendingCardPurchases).toEqual([]);
-  expect(resynced.movements).toEqual([]);
+  expect(calculateLedger(await repo.read(id, date), date).receivable).toBe(fresh.amount);
 });
 
 it("isola a API v2 por conta autenticada e registra compra parcelada sem integração", async () => {
@@ -338,7 +321,12 @@ it("preserva os dados das migrações 001–006 ao atualizar uma cópia no Postg
     await Promise.all(v2Files.map((file) => copyFile(join("server/migrations", file), join(migrations, file))));
     await migrate(stage, migrations);
     await stage.query("UPDATE ledger_instruments SET selection_confirmed=true WHERE id='legacy-account'");
+    const through13=(await readdir("server/migrations")).filter(file=>/^01[0-3]_/.test(file));
+    await Promise.all(through13.map(file=>copyFile(join("server/migrations",file),join(migrations,file))));
+    await migrate(stage,migrations);
+    await stage.query("UPDATE budgets SET card_review_from='2026-12-02T15:00:00Z' WHERE user_id=$1",[user.id]);
     await migrate(stage);
+    expect((await stage.query("SELECT automation_from = card_review_from AS preserved FROM budgets WHERE user_id=$1",[user.id])).rows[0].preserved).toBe(true);
     const updated = new LedgerRepository(stage);
     expect(await old.readBudget(user.id)).toEqual(before);
     const ledger = await updated.read(user.id, date);
@@ -356,4 +344,138 @@ it("preserva os dados das migrações 001–006 ao atualizar uma cópia no Postg
     for (const file of await readdir(migrations)) await unlink(join(migrations, file));
     await rmdir(migrations);
   }
+});
+
+it("autentica o Atalho por aparelho, deduplica reenvios e concilia com o banco só após confirmação", async () => {
+  const { id, email } = await user();
+  const outsider = await user();
+  const token = "x".repeat(43);
+  const origin = "https://controle.example.test";
+  await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", [
+    tokenHash(token),
+    id,
+  ]);
+  const app = await createServer(
+    {
+      NODE_ENV: "test",
+      LOG_LEVEL: "silent",
+      APP_ORIGIN: origin,
+      DATABASE_URL: process.env.TEST_DATABASE_URL!,
+      PORT: 3000,
+      HOST: "127.0.0.1",
+      TRUST_PROXY: "1",
+    },
+    pool,
+    undefined,
+    repo,
+  );
+  const headers = { cookie: "cr_session=" + token, "x-controle-account": id, origin, "x-forwarded-proto": "https" };
+  try {
+    const device = await app.inject({
+      method: "POST",
+      url: "/api/ledger/devices",
+      headers,
+      payload: { name: "Telefone" },
+    });
+    expect(device.statusCode).toBe(201);
+    const payload = { eventId: "purchase-a", amount: 60000, occurredAt: date + "T12:00:00-04:00", merchant: "Mercado" };
+    const post = (authorization: string, proto = "https") =>
+      app.inject({
+        method: "POST",
+        url: "/api/captures",
+        payload,
+        headers: { authorization, "x-forwarded-proto": proto },
+      });
+    const auth = "Bearer " + device.json().token;
+    expect((await post("Bearer invalid")).statusCode).toBe(401);
+    expect((await post(auth, "http")).statusCode).toBe(401);
+    expect((await Promise.all([post(auth), post(auth)])).map((r) => r.statusCode)).toEqual([204, 204]);
+    const state = await repo.read(id, date);
+    expect(JSON.stringify(state)).not.toContain(device.json().token);
+    expect(state.movements).toHaveLength(1);
+    const capture = state.movements[0];
+    await repo.decide(id, date, capture.id, { owner: "mother" });
+    expect(calculateLedger(await repo.read(id, date), date).receivable).toBe(0);
+    expect((await repo.read(outsider.id, date)).movements).toHaveLength(0);
+    const tx = { ...pending, status: "posted" as const, paymentMethod: "debit" as const };
+    const batch = { instruments: [bank], movements: [tx, { ...tx, id: "another" }], bills: [] };
+    await repo.import(email, batch);
+    expect((await repo.read(id, date)).movements.filter((r) => r.review === "match")).toHaveLength(2);
+    await repo.decide(id, date, tx.id, { linkedTo: capture.id });
+    await expect(repo.decide(id, date, "another", { linkedTo: capture.id })).rejects.toThrow();
+    await repo.import(email, batch);
+    const result = calculateLedger(await repo.read(id, date), date);
+    expect(result).toMatchObject({ available: 240000, spent: 120000, receivable: 60000 });
+    expect(result.pendingOwner.map((r) => r.id)).toEqual(["another"]);
+    await repo.decide(id, date, tx.id, { owner: "me" });
+    expect(calculateLedger(await repo.read(id, date), date).personal).toBe(60000);
+    expect(
+      (await app.inject({ method: "DELETE", url: "/api/ledger/devices/" + state.devices![0].id, headers })).statusCode,
+    ).toBe(204);
+    expect((await post(auth)).statusCode).toBe(401);
+  } finally {
+    await app.close();
+  }
+});
+
+it("importa em lote uma vez, desfaz sem afetar registros anteriores e isola regras", async () => {
+  const { id, email } = await user(),
+    other = await user();
+  const before = { ...pending, status: "posted" as const, paymentMethod: "debit" as const };
+  await repo.import(email, { instruments: [bank], movements: [before], bills: [] });
+  await repo.decide(id, date, before.id, { category: "Feira", remember: true });
+  const input = {
+    instrumentId: bank.id,
+    digest: "a".repeat(64),
+    rows: [0, 1].map((i) => ({ date, ref: "id:" + i, description: "Mercado", value: -1400, purchase: true })),
+    selected: [0, 1],
+  };
+  await expect(repo.statement(other.id, input)).rejects.toThrow();
+  await Promise.all([repo.statement(id, input), repo.statement(id, input)]);
+  const state = await repo.read(id, date);
+  expect(state.batches).toHaveLength(1);
+  expect(state.movements.filter((r) => r.category === "Feira")).toHaveLength(3);
+  expect((await repo.read(other.id, date)).rules).toHaveLength(0);
+  expect((await repo.statement(id, { ...input, selected: undefined })).preview?.map((p) => p.status)).toEqual([
+    "existing",
+    "existing",
+  ]);
+  await repo.undoStatement(id, state.batches![0].id);
+  expect((await repo.read(id, date)).movements.map((r) => r.id)).toEqual([before.id]);
+  await repo.statement(id, input);
+  expect((await repo.read(id, date)).movements).toHaveLength(3);
+});
+
+it("substitui estimativa confirmada pelo vencimento da fatura posterior e mantém a pessoa", async () => {
+  const { id, email } = await user();
+  const card: Instrument = { id: "card", kind: "card", institution: "bb", name: "Cartão", included: true };
+  const purchase: Movement = { ...pending, instrumentId: "card", estimatedDue: true, due: "2026-12-28", review: "due" };
+  await repo.import(email, { instruments: [card], movements: [purchase], bills: [] });
+  await repo.decide(id, date, purchase.id, { due: "2026-12-29", owner: "mother" });
+  const bill = { id: "bill", cardId: "card", total: purchase.amount, due: "2027-01-04" };
+  await repo.import(email, {
+    instruments: [card],
+    movements: [{ ...purchase, billId: bill.id, status: "posted" }],
+    bills: [bill],
+  });
+  const result = calculateLedger(await repo.read(id, date), date);
+  expect(result.bills).toHaveLength(1);
+  expect(result.bills[0]).toMatchObject({ due: bill.due, total: purchase.amount, thirdParty: purchase.amount });
+  expect(result.months[0].outflows).toBe(0);
+  expect(result.months[1].outflows).toBe(purchase.amount);
+});
+
+it("reaproveita a decisão de compra convertida pela fila antiga sem duplicar obrigação", async () => {
+  const { id, email } = await user();
+  const card: Instrument = { id: "gold", kind: "card", institution: "bb", name: "Gold", included: true };
+  const tx: Movement = { ...pending, instrumentId: card.id, due: "2027-01-10", status: "posted" };
+  await repo.addInstrument(id, card);
+  const copy = "manual:bank:" + tx.id;
+  await repo.add(id, [{ ...tx, id: copy, origin: "manual", owner: "me" }]);
+  await repo.decide(id, date, copy, { owner: "mother" });
+  await repo.import(email, { instruments: [card], movements: [tx], bills: [] });
+  const data = calculateLedger(await repo.read(id, date), date);
+  expect(data.bills[0].outstanding).toBe(tx.amount);
+  expect(data.receivable).toBe(tx.amount);
+  expect(data.pendingOwner).toHaveLength(0);
 });

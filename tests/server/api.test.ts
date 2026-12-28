@@ -120,7 +120,7 @@ it("expõe a consulta bancária apenas ao titular autenticado da configuração"
     ],
   };
   app = await createServer(config, pool, {
-    async refresh() {},
+    async refresh() {}, async consult() {}, acceptsEvent: () => false,
     start() {},
     stop() {},
     forUser: (address) => (address === email ? ownerView : { enabled: false }),
@@ -174,7 +174,7 @@ it("preserva a fila fora do extrato e oculta uma compra só após salvar sua rev
   await recordBankPurchases(pool, account.email, [purchase, purchase]);
   await recordBankPurchases(pool, account.email, [{ ...purchase, awaitingBank: true }, credit]);
   app = await createServer(config, pool, {
-    async refresh() {},
+    async refresh() {}, async consult() {}, acceptsEvent: () => false,
     start() {},
     stop() {},
     forUser: (address) => address === account.email
@@ -261,7 +261,7 @@ it("guarda quem fez a compra conectada sem alterar o orçamento e rejeita outra 
   };
   const makeApp = () =>
     createServer(config, pool, {
-      async refresh() {},
+      async refresh() {}, async consult() {}, acceptsEvent: () => false,
       start() {},
       stop() {},
       forUser: (address) =>

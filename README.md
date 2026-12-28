@@ -2,10 +2,14 @@
 
 Sistema financeiro pessoal em português, com **login, PostgreSQL e instalação no seu servidor Linux**. Mostra quanto dinheiro está disponível, o que falta pagar e quanto deve sobrar nos próximos meses.
 
+[Como configurar o Apple Pay no iPhone e usar no Controle Renda](docs/atalhos-iphone.md)
+
+[Automação, extratos, avisos e atualização segura](docs/automacao.md)
+
 ## Funcionalidades
 
 - Quatro áreas principais: **Início**, **Movimentações**, **Cartões** e **Futuro**.
-- Contas e cartões individualizados, com controle manual ou integração MeuPluggy.
+- Contas e cartões individualizados, com controle manual ou [Pluggy Passport](docs/open-finance.md).
 - Compras bancárias e manuais no mesmo extrato, com revisão de possíveis duplicidades e identificação de responsáveis.
 - Faturas, parcelas em centavos, pagamentos, repasses e receitas e despesas recorrentes.
 - Projeções de 3, 6 ou 12 meses, com menor saldo por mês e simulador de compras.

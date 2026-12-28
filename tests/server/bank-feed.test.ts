@@ -27,7 +27,7 @@ it("exige ativação explícita, um titular e IDs válidos sem revelar a configu
       PLUGGY_OWNER_EMAIL: "Dono@EXAMPLE.TEST",
       PLUGGY_MERCADO_PAGO_ITEM_ID: itemId,
     }),
-  ).toEqual(config);
+  ).toEqual({ ...config, items: [{ ...config.items[0], kind: "ALL" }] });
 });
 
 it("lê as faturas e movimentações do cartão, sem expor IDs ou dados extras do provedor", async () => {
@@ -311,5 +311,85 @@ it("calcula entradas e saídas das contas antes do corte do extrato visível", a
   );
   expect(record).toHaveBeenCalledWith(
     expect.arrayContaining([expect.objectContaining({ method: "account", awaitingBank: true })]),
+  );
+});
+
+it("aceita Passport, separa expiração de indisponibilidade e não importa saldos fictícios", async () => {
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (url) =>
+      String(url).endsWith("/auth")
+        ? Response.json({ apiKey: "mock" })
+        : Response.json({
+            id: itemId,
+            status: "UPDATED",
+            connector: { name: "Pluggy Passport" },
+            consentExpiresAt: "2020-01-01T00:00:00Z",
+          }),
+    );
+  const persist = vi.fn(async () => {});
+  const feed = createBankFeed(config, undefined, persist);
+  await feed.refresh();
+  expect(feed.forUser(config.ownerEmail)).toMatchObject({ banks: [{ status: "reconnect" }] });
+  fetch.mockRejectedValueOnce(new Error("indisponível"));
+  await feed.refresh();
+  expect(feed.forUser(config.ownerEmail)).toMatchObject({ banks: [{ status: "unavailable" }] });
+  expect(persist).toHaveBeenLastCalledWith({ instruments: [], bills: [], movements: [] }, ["mercado-pago"]);
+});
+
+it("consulta criação separadamente, recupera compra antiga e verifica ausência do ID avisado pelo webhook", async () => {
+  const now = new Date().toISOString();
+  const missing = "ac8f3dcc-96ad-447a-b7df-dc6d359df3ae";
+  const calls: URL[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    calls.push(url);
+    if (url.pathname === "/auth") return Response.json({ apiKey: "mock" });
+    if (url.pathname.startsWith("/items/"))
+      return Response.json({
+        id: itemId,
+        status: "UPDATED",
+        connector: { name: "Pluggy Passport" },
+        lastUpdatedAt: now,
+      });
+    if (url.pathname === "/accounts")
+      return Response.json({ results: [{ id: accountId, type: "BANK", currencyCode: "BRL", itemId, balance: 350 }] });
+    const created = url.searchParams.has("createdAtFrom");
+    return Response.json({
+      results: url.searchParams.has("ids")
+        ? []
+        : [
+            {
+              id: created ? "old" : "recent",
+              date: created ? "2025-02-01" : now,
+              accountId,
+              description: "Loja",
+              amount: -12.34,
+              currencyCode: "BRL",
+              operationType: "CARTAO",
+              status: "POSTED",
+              type: "DEBIT",
+            },
+          ],
+    });
+  });
+  const persist = vi.fn(async () => {});
+  const feed = createBankFeed(
+    { ...config, items: [{ id: itemId, institution: "mercado-pago", kind: "ALL" }] },
+    undefined,
+    persist,
+  );
+  const event = { itemId, accountId, event: "transactions/deleted", transactionIds: [missing] };
+  expect(feed.acceptsEvent({ ...event, clientId: "errado" })).toBe(false);
+  expect(feed.acceptsEvent(event)).toBe(true);
+  await feed.refresh();
+  expect(calls.filter((url) => url.pathname === "/v2/transactions")).toHaveLength(3);
+  expect(calls.some((url) => url.searchParams.has("dateFrom") && url.searchParams.has("createdAtFrom"))).toBe(false);
+  expect(persist).toHaveBeenCalledWith(
+    expect.objectContaining({
+      instruments: [expect.objectContaining({ balance: 35000, missing: [expect.any(String)] })],
+      movements: [expect.objectContaining({ paymentMethod: "debit" }), expect.objectContaining({ date: "2025-02-01" })],
+    }),
+    [],
   );
 });

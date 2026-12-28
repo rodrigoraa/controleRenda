@@ -20,11 +20,12 @@ const movement = z.object({
   category: z.string().trim().max(50).optional(), count: z.number().int().min(1).max(120).default(1),
   notes: z.string().trim().max(500).optional(),
   paymentMethod: z.enum(["debit", "pix", "cash", "credit"]).optional(),
-  planned: z.boolean().default(false),
+  remember:z.boolean().optional(), planned: z.boolean().default(false),
   repeat: z.object({ every: z.number().int().min(1).max(12), until: date.optional() }).optional(),
 }).strict();
 const decision = z.object({
-  owner: owner.optional(), kind: kind.optional(), linkedTo: id.optional(), separate: z.boolean().optional(),
+  category:z.string().trim().min(1).max(50).optional(),remember:z.boolean().optional(),
+  unlink:z.literal(true).optional(), expectedOwner: owner.optional(), owner: owner.optional(), kind: kind.optional(), linkedTo: id.optional(), separate: z.boolean().optional(),
   cancelled: z.boolean().optional(), group: id.optional(), due: date.optional(), cardId: id.optional(),
   billId: id.optional(), settledOn: date.optional(), peerId: id.optional(), refundOf: id.optional(),
 }).strict().refine((value) => Object.keys(value).length > 0);
@@ -32,22 +33,12 @@ const decision = z.object({
 export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
   requireAccount: (request: FastifyRequest) => Promise<{ id: string; email: string }>,
   syncStatus: (email: string) => Ledger["bankSync"],
+  pushKey?:string,
 ) {
   const today = () => financialDate();
   app.get("/api/ledger", async (request) => {
     const user = await requireAccount(request);
-    return { ...await repo.read(user.id, today()), bankSync: syncStatus(user.email) };
-  });
-  app.put("/api/ledger/card-purchases/:id/review", async (request, reply) => {
-    const user = await requireAccount(request);
-    const key = z.object({ id }).parse(request.params).id;
-    const input = z.discriminatedUnion("action", [
-      z.object({ action: z.literal("ignore") }).strict(),
-      z.object({ action: z.literal("register"), amount, due: date.optional() }).strict(),
-    ]).parse(request.body);
-    if (input.action === "ignore") await repo.reviewCardPurchase(user.id, key, "ignore", today());
-    else await repo.reviewCardPurchase(user.id, key, "register", today(), input.amount, input.due);
-    return reply.code(204).send();
+    return { ...await repo.read(user.id, today()), pushKey, bankSync: syncStatus(user.email) };
   });
   app.put("/api/ledger/bills/:id/remaining", async (request, reply) => {
     const user = await requireAccount(request);
@@ -59,6 +50,47 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
     await repo.reviewBillRemaining(user.id, key, remaining, expectedTotal, today());
     return reply.code(204).send();
   });
+  app.post("/api/ledger/statements", async (request) => {
+    const user = await requireAccount(request);
+    const input = z
+      .object({
+        instrumentId: id,
+        digest: z.string().regex(/^[a-f0-9]{64}$/),
+        rows: z
+          .array(
+            z
+              .object({
+                ref: z
+                  .string()
+                  .regex(/^(id:.+|row:\d+)$/)
+                  .max(200),
+                value: z
+                  .number()
+                  .int()
+                  .min(-100_000_000_000)
+                  .max(100_000_000_000)
+                  .refine((v) => v !== 0),
+                date,
+                description: z.string().trim().min(1).max(160),
+                purchase: z.boolean(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(1000),
+        confirmedPossible: z.array(z.number().int().min(0).max(999)).max(1000).optional(),
+        selected: z.array(z.number().int().min(0).max(999)).max(1000).optional(),
+      })
+      .strict()
+      .parse(request.body);
+    return repo.statement(user.id, input);
+  });
+  app.delete("/api/ledger/statements/:id", async (request, reply) => {
+    const user = await requireAccount(request);
+    await repo.undoStatement(user.id, z.object({ id: z.uuid() }).parse(request.params).id);
+    return reply.code(204).send();
+  });
+
   app.post("/api/ledger/instruments", async (request, reply) => {
     const user = await requireAccount(request);
     const item = z.discriminatedUnion("kind", [
@@ -101,7 +133,7 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
   });
   app.post("/api/ledger/movements", async (request, reply) => {
     const user = await requireAccount(request);
-    const { planned, count, ...input } = movement.parse(request.body);
+    const { planned, count,remember, ...input } = movement.parse(request.body);
     const ledger = await repo.read(user.id, today());
     const instrument = ledger.instruments.find((item) => item.id === input.instrumentId);
     if (!instrument) throw new NotFoundError("Conta ou cartão indisponível.");
@@ -132,9 +164,9 @@ export function ledgerRoutes(app: FastifyInstance, repo: LedgerRepository,
       ...(part.due && { due: part.due }),
       ...(input.repeat && recurringDueDay && { repeat: { ...input.repeat, dueDay: recurringDueDay } }),
       ...(card && !input.due && !instrument.closingDay && { estimatedDue: true }),
-      ...(count > 1 && { id: `${input.id}:${index + 1}`, group: input.id, installment: part.installment }),
+      ...(count > 1 && { ...(index>0 && {billId:undefined}), id: `${input.id}:${index + 1}`, group: input.id, installment: part.installment }),
     }));
-    await repo.add(user.id, rows);
+    await repo.add(user.id, rows,remember);
     return reply.code(204).send();
   });
   app.delete("/api/ledger/movements/:id", async (request, reply) => {

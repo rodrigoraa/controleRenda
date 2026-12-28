@@ -6,7 +6,7 @@ export type BankPurchaseOwner = Owner | "other";
 export const bankNames: Record<Institution, string> = {
   nubank: "Nubank",
   bb: "Banco do Brasil",
-  "mercado-pago": "Cartão Mercado Pago",
+  "mercado-pago": "Mercado Pago",
 };
 
 type BankFlowAmounts = { inflows: number; outflows: number };

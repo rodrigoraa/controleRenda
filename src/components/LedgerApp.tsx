@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, Button, Checkbox, NativeSelect, Radio, TextInput } from "@mantine/core";
 import { CalendarDays, ChevronLeft, ChevronRight, CreditCard, House, List, Plus, Settings, Wallet } from "lucide-react";
+import { AutomationSettings } from "./AutomationSettings";
+import { alerts, alertLabels, pixSuggestions } from "../lib/automation";
+import { personName } from "../lib/people";
 import { apiRequest, type AuthUser } from "../lib/api";
 import { bankNames } from "../lib/bank-feed";
 import { addMonths, dateLabel, money, monthLabel, monthOf, parseMoney, shortDate } from "../lib/finance";
@@ -51,6 +54,8 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
   const [withRepayments, setWithRepayments] = useState(false);
   const [monthIndex, setMonthIndex] = useState(0);
   const [error, setError] = useState("");
+  const [queueLimit,setQueueLimit]=useState(6);
+  const [undo, setUndo] = useState<{id:string; owner:string} | null>(null);
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const request = useRef(0);
@@ -80,6 +85,13 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
     };
   }, [refresh]);
 
+  const opened = useRef(false);
+  useEffect(()=>{
+    if (ledger && location.hash==="#identificar" && !opened.current){
+      document.getElementById("identificar")?.scrollIntoView();
+      opened.current=true;
+    }
+  },[ledger]);
   const overview = useMemo(() => ledger && calculateLedger(ledger, today, horizon, withRepayments),
     [ledger, today, horizon, withRepayments]);
   const write: Write = async <T,>(path: string, method: "POST" | "PUT" | "DELETE", payload?: unknown) => {
@@ -88,6 +100,8 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
     try {
       const result = await apiRequest<T>(path, method, payload, user.id);
       await refresh();
+      if (path === "/ledger/people" && (payload as {movementId?:string}).movementId)
+        setUndo({ id: (payload as {movementId:string}).movementId, owner: (result as {id:string}).id });
       setNotice("Alteração salva.");
       return result;
     } finally {
@@ -96,7 +110,10 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
   };
   const decide = async (row: Movement, value: Record<string, unknown>) => {
     try {
+      if (value.owner && row.kind==="purchase") value.expectedOwner=row.owner;
       await write(`/ledger/movements/${encodeURIComponent(row.id)}/decision`, "PUT", value);
+      if (row.kind === "purchase" && typeof value.owner === "string")
+        setUndo(row.owner === "unknown" ? {id:row.id, owner:value.owner} : null);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Não foi possível salvar a decisão.");
     }
@@ -105,6 +122,7 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
     setPage(next);
     setNotice("");
   };
+  const notices=ledger && overview ? [...new Set(alerts(ledger,overview,today).map(item=>item.key))] : [];
   const projected = overview?.months[monthIndex] ?? overview?.months[0];
   const currentMonthSelected = monthIndex === 0;
   const monthNavigation = projected && overview && <MonthNavigation month={projected.month}
@@ -147,6 +165,9 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           Cadastre uma conta para informar seu saldo inicial.{" "}
           <button className="ledger-link" type="button" onClick={() => setDialog("instrument")}>Cadastrar conta</button>
         </Alert>}
+        {page==="home" && overview.accounts.some(item=>item.institution && !item.included) && <details className="ledger-disclosure"><summary>Contas fora do saldo</summary>
+          <p>Confira em Configurações se as contas conectadas são as mesmas que você cadastrou manualmente antes de somá-las.</p>
+          <button className="ledger-link" onClick={()=>go("settings")}>Revisar contas</button></details>}
         {overview.selectionRequired && <Alert color="yellow">
           A conta legada pode representar o saldo de um banco conectado. Em Configurações, vincule a conta correspondente ou confirme que os saldos são separados.
         </Alert>}
@@ -157,7 +178,7 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
           <Alert color="yellow">Há possíveis duplicidades. Os valores podem mudar após a revisão em Movimentações.</Alert>}
         {(page === "home" || page === "future") && overview.billsAwaitingReview.length > 0 &&
           <Alert color="yellow">
-            Há faturas importadas com saldo restante a confirmar. A projeção fica incompleta até a revisão.{" "}
+            Há faturas com vencimento ou saldo restante a confirmar. A projeção fica incompleta até a revisão.{" "}
             <button className="ledger-link" type="button" onClick={() => go("cards")}>Conferir faturas</button>
           </Alert>}
         {page === "home" && projected && <>
@@ -199,6 +220,8 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
                 {overview.receivables.map((row) => <details key={row.person}>
                   <summary>{peopleOptions(ledger).find((person) => person.value === row.person)?.label} · {money(row.outstanding)}</summary>
                   <p>Compras após estornos {money(row.owed)} · Repasses recebidos {money(row.received)}</p>
+                  <p>Total {money(row.total)} · Débito / à vista {money(row.debit)} · Crédito {money(row.credit)} · Parcelas a vencer {money(row.future)}</p>
+                  {row.byDue.map(([due,amount])=><p key={due}>{due ? dateLabel(due) : "Sem vencimento"} · {money(amount)}</p>)}
                   <MovementList rows={row.items} ledger={ledger} decide={decide} disabled={saving} readOnly />
                 </details>)}
               </Metric>)}
@@ -207,23 +230,36 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
               </Metric>}
             </div>
           </section>
-          <section className="ledger-panel" aria-labelledby="ledger-manual-expenses">
-            <h2 id="ledger-manual-expenses">Gastos manuais do mês</h2>
-            <dl className="ledger-results">
-              <div><dt>Total</dt><dd>{money(projected.manualExpenses.credit + projected.manualExpenses.cash)}</dd></div>
-              <div><dt>Crédito</dt><dd>{money(projected.manualExpenses.credit)}</dd></div>
-              <div><dt>À vista / débito</dt><dd>{money(projected.manualExpenses.cash)}</dd></div>
-            </dl>
-            <p>Crédito pelo vencimento da fatura. À vista pela data do lançamento.</p>
-          </section>
+          {currentMonthSelected && (ledger.bankSync?.enabled || notices.length>0) && <div className="ledger-inline">
+            {ledger.bankSync?.enabled && <button className="ledger-link" onClick={()=>go("settings")}>
+              Bancos · {ledger.bankSync.sources.some(s=>s.status!=="ready")?"Verificar":ledger.bankSync.checkedAt?"Consulta "+new Date(ledger.bankSync.checkedAt).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}):"Consultando"}
+            </button>}
+            {notices.map(key=><button className="ledger-link" key={key} onClick={()=>{
+              if(key==="purchases") document.getElementById("identificar")?.scrollIntoView();
+              else if(key==="repayments"){const panel=document.getElementById("receber") as HTMLDetailsElement|null;if(panel){panel.open=true;panel.scrollIntoView()}}
+              else go(key==="balance"?"future":key==="bills"?"cards":"settings");
+            }}>{alertLabels[key]}</button>)}
+          </div>}
           <div className="ledger-columns">
             {ledger.pendingCardPurchases !== undefined ? <CardPurchaseQueue ledger={ledger} write={write} busy={saving} /> :
-            <section className="ledger-panel"><h2>Compras a identificar</h2>
-              {overview.pendingOwner.length ? <MovementList rows={overview.pendingOwner.slice(0, 6)} ledger={ledger} decide={decide} disabled={saving} write={write} />
+            <section className="ledger-panel" id="identificar"><h2>Compras a identificar</h2>
+              {undo && ledger.movements.some(r=>r.id===undo.id && r.owner===undo.owner) &&
+                <Button variant="light" disabled={saving} onClick={()=>void decide(ledger.movements.find(r=>r.id===undo.id)!,{owner:"unknown",expectedOwner:undo.owner})}>Desfazer identificação</Button>}
+              {pixSuggestions(ledger, overview).map(({row,person})=><div key={row.id}>
+                <p>{row.description} · {money(row.amount)}</p>
+                <Button variant="light" disabled={saving} onClick={()=>void decide(row,{kind:"reimbursement",owner:person})}>Confirmar repasse de {personName(ledger.people,person)}</Button>
+              </div>)}
+              {overview.pendingOwner.length ? <MovementList quick rows={overview.pendingOwner.slice(0, queueLimit)} ledger={ledger} decide={decide} disabled={saving} write={write} />
                 : <p>Nenhuma compra a identificar.</p>}
+              {overview.pendingOwner.length>queueLimit && <Button variant="subtle" onClick={()=>setQueueLimit(queueLimit+12)}>Ver mais ({overview.pendingOwner.length-queueLimit})</Button>}
               <button className="ledger-link" type="button" onClick={() => go("movements")}>Ver movimentações</button>
             </section>}
             <div className="ledger-home-details">
+              {!!overview.bills.length && <details className="ledger-panel ledger-disclosure">
+                <summary>Faturas em aberto</summary>
+                {overview.bills.filter(b=>b.outstanding>0).map(b=><p key={b.id}>{ledger.instruments.find(i=>i.id===b.cardId)?.name} · {b.due?dateLabel(b.due):"Sem vencimento"} {b.estimated?"(estimativa)":""} · {money(b.outstanding)}</p>)}
+                <button className="ledger-link" onClick={()=>go("cards")}>Conferir cartões</button>
+              </details>}
               <details className="ledger-panel ledger-disclosure">
                 <summary>Compras recentes</summary>
                 <MovementList ledger={ledger} decide={decide} disabled={saving} readOnly rows={ledger.movements
@@ -239,6 +275,15 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
               </details>
             </div>
           </div>
+          <section className="ledger-panel" aria-labelledby="ledger-manual-expenses">
+            <h2 id="ledger-manual-expenses">Gastos manuais do mês</h2>
+            <dl className="ledger-results">
+              <div><dt>Total</dt><dd>{money(projected.manualExpenses.credit + projected.manualExpenses.cash)}</dd></div>
+              <div><dt>Crédito</dt><dd>{money(projected.manualExpenses.credit)}</dd></div>
+              <div><dt>À vista / débito</dt><dd>{money(projected.manualExpenses.cash)}</dd></div>
+            </dl>
+            <p>Crédito pelo vencimento da fatura. À vista pela data do lançamento.</p>
+          </section>
         </>}
         {page === "movements" && <Movements ledger={ledger} decide={decide} disabled={saving} today={today} write={write} onDelete={setRemoving} />}
         {page === "cards" && <Cards ledger={ledger} overview={overview} decide={decide} disabled={saving} today={today} write={write} onDelete={setRemoving} />}
@@ -291,7 +336,7 @@ export function LedgerApp({ user, onLogout, legacyBudget, persistence }: {
 function Metric({ label, amount, children, subtitle }: {
   label: string; amount: number | null; children: ReactNode; subtitle?: string;
 }) {
-  return <details className="ledger-metric">
+  return <details className="ledger-metric" id={label==="A receber de outras pessoas"?"receber":undefined}>
     <summary><span>{label}</span><strong>{formatAmount(amount)}</strong>{subtitle && <small>{subtitle}</small>}</summary>
     <div className="ledger-metric-details">{children}</div>
   </details>;
@@ -381,8 +426,8 @@ function statementDate(row: Movement) {
   return installmentDue(row) ?? row.date;
 }
 
-function MovementList({ rows, ledger, decide, disabled, today = financialDate(), readOnly, write, onEditDate, onDelete, showInstallmentDue }: {
-  rows: Movement[]; ledger: Ledger; decide: Decide; disabled: boolean; today?: string; readOnly?: boolean;
+function MovementList({ quick, rows, ledger, decide, disabled, today = financialDate(), readOnly, write, onEditDate, onDelete, showInstallmentDue }: {
+  quick?: boolean; rows: Movement[]; ledger: Ledger; decide: Decide; disabled: boolean; today?: string; readOnly?: boolean;
   write?: Write; onEditDate?: (row: Movement) => void; onDelete?: (row: Movement) => void; showInstallmentDue?: boolean;
 }) {
   if (!rows.length) return <p>Nenhuma movimentação.</p>;
@@ -392,8 +437,14 @@ function MovementList({ rows, ledger, decide, disabled, today = financialDate(),
   return <ul className="ledger-movements">{rows.map((row) => <li key={row.id}>
     <div className="ledger-row-title">
       <span><strong>{row.description}</strong><small>{showInstallmentDue && installmentDue(row) ? "Vencimento " : ""}
-        {dateLabel(showInstallmentDue ? statementDate(row) : row.date)} · {ledger.instruments.find((item) => item.id === row.instrumentId)?.name}
+        {dateLabel(showInstallmentDue ? statementDate(row) : row.date)} · {ledger.instruments.find((item) => item.id === row.instrumentId)?.name ?? "Aguardando banco"}
         {row.installment ? ` · Parcela ${row.installment.index}/${row.installment.count}` : ""}
+        {quick && row.due && ` · ${row.estimatedDue ? "Estimativa" : "Vence"} ${dateLabel(row.due)}`}
+        {row.provisional ? " · Provisória · " + (row.cardLabel ?? row.provisional) : row.cardLabel ? " · "+row.cardLabel : ""}
+        {row.occurredAt && !row.occurredAt.endsWith("T00:00:00.000Z") && " · "+new Date(row.occurredAt).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit",timeZone:"America/Cuiaba"})}
+        {row.kind === "purchase" && (cardIds.has(row.instrumentId) || row.paymentMethod === "credit" ? " · Crédito" : row.paymentMethod === "debit" ? " · Débito" : "")}
+        {readOnly && row.category && " · " + row.category}
+        {readOnly && row.kind==="purchase" && row.owner!=="unknown" && " · "+personName(ledger.people,row.owner)}
         {cashMode && row.kind === "expense" && row.owner !== "me" &&
           ` · ${people.find((person) => person.value === row.owner)?.label ?? "A identificar"}`}</small></span>
       <span><strong>{money(row.amount)}</strong><small>{movementName[cashMode ? cashMovementType(row) : row.kind]} · {
@@ -408,22 +459,37 @@ function MovementList({ rows, ledger, decide, disabled, today = financialDate(),
         aria-label={`Excluir ${row.description} em ${dateLabel(row.date)}`}
         onClick={() => onDelete(row)}>Excluir</Button>}
     </div>}
+    {!readOnly && row.status!=="cancelled" && <>
+      {row.matchedId && <Button variant="subtle" disabled={disabled} onClick={()=>void decide(row,{unlink:true})}>Desfazer conciliação</Button>}
+      {row.provisional && <Button variant="subtle" disabled={disabled} onClick={()=>void decide(row,{cancelled:true})}>Dispensar aviso provisório</Button>}
+      {row.candidates?.map(id=>ledger.movements.find(r=>r.id===id)).filter(candidate=>candidate?.provisional).map(candidate=>
+        <Button key={candidate!.id} variant="light" className="match-shortcut" disabled={disabled} onClick={()=>void decide(row,{linkedTo:candidate!.id})}>
+          Vincular a {candidate!.description} · {dateLabel(candidate!.date)} · {personName(ledger.people,candidate!.owner)}
+        </Button>)}
+      {!row.provisional && <details><summary>Categoria{row.category?" · "+row.category:""}</summary>
+        <form className="ledger-form" onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);void decide(row,{category:form.get("category"),remember:form.has("remember")})}}>
+          <TextInput label="Categoria" name="category" required maxLength={50} defaultValue={row.category}/>
+          <Checkbox name="remember" label="Lembrar para as próximas compras"/>
+          <Button type="submit" disabled={disabled}>Salvar categoria</Button>
+        </form>
+      </details>}
+    </>}
     {!readOnly && row.notes && <details><summary>Observações</summary><p>{row.notes}</p></details>}
     {!readOnly && row.kind === "purchase" && row.status !== "cancelled" &&
-      <OwnerPicker row={row} people={people} decide={decide} disabled={disabled} write={write} />}
+      <OwnerPicker quick={quick} row={row} people={people} decide={decide} disabled={disabled} write={write} />}
     {!readOnly && row.status === "planned" && row.date <= today && <Button variant="subtle" size="compact-sm" disabled={disabled}
       onClick={() => void decide(row, { settledOn: today })}>Confirmar hoje</Button>}
     {!readOnly && row.review && row.status !== "cancelled" && <Review row={row} ledger={ledger} decide={decide} disabled={disabled} />}
     {write && row.kind === "purchase" && row.origin === "bank" && row.installment &&
       row.installment.index < row.installment.count && row.status !== "cancelled" &&
       <Supplement row={row} write={write} />}
-    {!readOnly && row.status === "cancelled" && (row.origin === "bank" || row.id.startsWith("legacy-queue:")) &&
+    {!readOnly && row.status === "cancelled" && (row.origin === "bank" || row.provisional || row.id.startsWith("legacy-queue:")) &&
       <Button size="compact-sm" variant="subtle" disabled={disabled} onClick={() => void decide(row, { cancelled: false })}>Restaurar movimentação</Button>}
   </li>)}</ul>;
 }
 
-function OwnerPicker({ row, people, decide, disabled, write }: {
-  row: Movement; people: ReturnType<typeof peopleOptions>; decide: Decide; disabled: boolean; write?: Write;
+function OwnerPicker({ quick, row, people, decide, disabled, write }: {
+  quick?: boolean; row: Movement; people: ReturnType<typeof peopleOptions>; decide: Decide; disabled: boolean; write?: Write;
 }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
@@ -441,6 +507,15 @@ function OwnerPicker({ row, people, decide, disabled, write }: {
     }
   }
   return <>
+    {quick && <>
+      <strong>De quem foi essa compra?</strong>
+      <div className="quick-owners">
+        {people.slice(1, 6).map(person=><Button key={person.value} variant="light" disabled={disabled}
+          onClick={()=>void decide(row,{owner:person.value})}>{person.label}</Button>)}
+        <Button variant="default" disabled={disabled} onClick={()=>setAdding(!adding)}>Outra pessoa</Button>
+      </div>
+    </>}
+    <div hidden={quick && people.length <= 6}>
     <NativeSelect aria-label={`Responsável por ${row.description}`} value={adding ? "new" : row.owner}
       data={write ? [...people, { value: "new", label: "Adicionar pessoa" }] : people}
       disabled={disabled} onChange={(event) => {
@@ -448,6 +523,7 @@ function OwnerPicker({ row, people, decide, disabled, write }: {
         setAdding(owner === "new");
         if (owner !== "new") void decide(row, { owner });
       }} />
+    </div>
     {adding && <form className="ledger-form" onSubmit={(event) => void add(event)}>
       <TextInput label="Nome da pessoa" value={name} onChange={(event) => setName(event.currentTarget.value)} autoFocus required maxLength={60} />
       {error && <Alert color="red" role="alert">{error}</Alert>}
@@ -513,7 +589,7 @@ function Review({ row, ledger, decide, disabled }: { row: Movement; ledger: Ledg
   const instruments = ledger.instruments;
   const cards = instruments.filter((item) => item.kind === "card" && !item.replacementId);
   const isCard = instruments.some((item) => item.id === row.instrumentId && item.kind === "card");
-  const transferPeers = ledger.movements.filter((item) => item.kind === "unclassified" && item.origin === "bank" &&
+  const transferPeers = ledger.movements.filter((item) => item.kind === "unclassified" && (item.origin === "bank" || item.batch) &&
     item.direction && row.direction && item.direction !== row.direction && item.amount === row.amount &&
     item.instrumentId !== row.instrumentId && instruments.some((account) => account.id === item.instrumentId && account.kind === "account"));
   const groups = [...new Map(ledger.movements.filter((item) => item.group && item.instrumentId === row.instrumentId &&
@@ -609,7 +685,7 @@ function Movements({ ledger, decide, disabled, today, write, onDelete }: {
     (!kind || (cashMode ? cashMovementType(row) : row.kind) === kind) &&
     (!category || row.category === category) && (!status || row.status === status))
     .sort((a, b) => statementDate(b).localeCompare(statementDate(a)));
-  const total = rows.reduce((sum, row) => sum + row.amount, 0);
+  const total = rows.filter(row=>!row.provisional).reduce((sum, row) => sum + row.amount, 0);
   const categories = [...new Set(ledger.movements.flatMap((row) => row.category ? [row.category] : []))].sort();
   return <>
     <MonthNavigation month={review ? "" : period}
@@ -680,7 +756,7 @@ function Cards({ ledger, overview, decide, disabled, today, write, onDelete }: {
           <strong>{current.requiresReview ? "Em revisão" : money(current.outstanding)}</strong><span>Vencimento {dateLabel(current.due)}</span></p>
           : !linkedCard && <p>{ledger.pendingCardPurchases === undefined ? "Sem fatura atual confirmada." : "Nenhum lançamento no orçamento para este cartão."}</p>}
         {bills.map((bill) => <details className="ledger-bill" key={bill.id}>
-          <summary>{dateLabel(bill.due)}{bill.estimated ? " · Estimada" : ""}<strong>{bill.requiresReview ? "Restante em revisão" : `${money(bill.outstanding)} restante`}</strong></summary>
+          <summary>{bill.due ? dateLabel(bill.due) : "Sem vencimento"}{bill.estimated ? " · Estimada" : ""}<strong>{bill.requiresReview ? "Restante em revisão" : `${money(bill.outstanding)} restante`}</strong></summary>
           <dl className="ledger-results">
             <div><dt>Minhas compras</dt><dd>{money(bill.personal)}</dd></div>
             <div><dt>Compras de terceiros</dt><dd>{money(bill.thirdParty)}</dd></div>
@@ -831,17 +907,22 @@ function SettingsView({ ledger, overview, user, onLogout, write, openInstrument,
     </section>
     <section className="ledger-panel">
       <h2>Conexões bancárias</h2>
+      {ledger.bankSync?.enabled && <p>Última consulta · {ledger.bankSync.checkedAt ? new Date(ledger.bankSync.checkedAt).toLocaleString("pt-BR") : "Em andamento"}</p>}
       {ledger.bankSync?.sources.map((source) => <p key={source.institution}>
         {bankNames[source.institution]} · {source.status === "ready" ? "Consulta concluída" :
-          source.status === "reconnect" ? "Renove o consentimento no MeuPluggy" : "Consulta incompleta ou indisponível"}
-        {source.providerUpdatedAt ? ` · ${new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Cuiaba" }).format(new Date(source.providerUpdatedAt))}` : ""}
+          source.status === "reconnect" ? "Renove o consentimento no Pluggy Passport" : "Consulta incompleta ou indisponível"}
+        {source.providerUpdatedAt ? ` · Provedor atualizado em ${new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Cuiaba" }).format(new Date(source.providerUpdatedAt))}` : ""}
       </p>)}
       {ledger.instruments.some((item) => item.institution) ? <ul className="ledger-simple-list">
         {ledger.instruments.filter((item) => item.institution).map((item) => <li key={item.id}>{item.name}
           <strong>{item.sync === "ready" ? "Sincronizado" : item.sync === "partial" ? "Dados incompletos" : "Indisponível"}</strong></li>)}
       </ul> : <p>Nenhuma conexão sincronizada.</p>}
-      <Button variant="light" onClick={() => void refresh()}>Atualizar leitura</Button>
+      {ledger.bankSync?.enabled ? <>
+        <p>Consulta os dados disponíveis, sem forçar o banco. Intervalo mínimo de um minuto.</p>
+        <Button variant="light" loading={busy} onClick={() => void run(()=>write("/ledger/consult","POST"))}>Consultar novamente</Button>
+      </> : <Button variant="light" onClick={() => void refresh()}>Atualizar leitura</Button>}
     </section>
+    <AutomationSettings ledger={ledger} write={write} run={run} busy={busy}/>
     <section className="ledger-panel">
       <h2>Dados e backups</h2>
       <p>Exporte as movimentações para consulta. O backup restaurável completo é feito no servidor.</p>

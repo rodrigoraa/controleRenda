@@ -485,3 +485,46 @@ it("encaminha uma fatura vencida para revisão e atualiza o painel quando ela é
   await user.click(screen.getByRole("button", { name: "Início" }));
   expect(screen.queryByRole("button", { name: "Conferir faturas" })).not.toBeInTheDocument();
 });
+
+it("identifica em um toque e desfaz sem registrar uma segunda compra", async () => {
+  const ledger: Ledger = {
+    instruments: [{ id: "cash", name: "Conta", kind: "account", included: true, balance: 20000 }],
+    bills: [],
+    people: [{ id: "person_pai", name: "Pai" }],
+    movements: [
+      {
+        id: "pos",
+        instrumentId: "cash",
+        date: financialDate(),
+        description: "Loja",
+        paymentMethod: "debit",
+        amount: 3000,
+        kind: "purchase",
+        owner: "unknown",
+        status: "posted",
+        origin: "bank",
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      if (init.method === "PUT") {
+        expect(path).toBe("/api/ledger/movements/pos/decision");
+        const body = JSON.parse(String(init.body));
+        expect(body.expectedOwner).toBe(ledger.movements[0].owner);
+        ledger.movements[0].owner = body.owner;
+        return new Response(null, { status: 204 });
+      }
+      return Response.json(ledger);
+    }),
+  );
+  const user = userEvent.setup();
+  render(<LedgerApp user={{ id: "test", name: "Teste", email: "teste@example.test" }} onLogout={async () => {}} />);
+  await user.click(await screen.findByRole("button", { name: "Pai" }));
+  await screen.findByText("Nenhuma compra a identificar.");
+  expect(ledger.movements[0].owner).toBe("person_pai");
+  await user.click(screen.getByRole("button", { name: "Desfazer identificação" }));
+  await screen.findByRole("button", { name: "Pai" });
+  expect(ledger.movements[0].owner).toBe("unknown");
+});

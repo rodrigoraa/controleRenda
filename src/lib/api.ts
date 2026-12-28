@@ -35,7 +35,7 @@ export async function apiRequest<T>(
         : {
             body: JSON.stringify(body),
           }),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(path === "/ledger/consult" ? 50_000 : 20_000),
     });
   } catch {
     throw new ApiError(

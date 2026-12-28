@@ -24,7 +24,10 @@ import {
 } from "./bank-purchase-owners";
 import type { BankPurchaseOwner } from "../src/lib/bank-feed";
 import { listBankPurchases } from "./bank-purchase-queue";
+import { timingSafeEqual } from "node:crypto";
 import type { LedgerRepository } from "./ledger-repository";
+import { notifications } from "./notifications";
+import { automationRoutes } from "./automation";
 import { ledgerRoutes } from "./ledger-routes";
 const loginSchema = z
   .object({
@@ -124,6 +127,7 @@ export async function createServer(
     reply.header("Cache-Control", "no-store");
     if (
       ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) &&
+      !["/api/captures", "/api/pluggy/events"].includes(request.routeOptions.url ?? "") &&
       request.headers.origin !== config.APP_ORIGIN
     )
       throw new HttpError(403, "Origem da requisição não autorizada.");
@@ -184,14 +188,36 @@ export async function createServer(
       );
     return user;
   }
-  if (ledger) ledgerRoutes(app, ledger, requireAccount, (email) => {
+  if (ledger) automationRoutes(app,pool,ledger,requireAccount,config.APP_ORIGIN.startsWith("https://"));
+  const syncStatus = (email:string) => {
     const view = bankFeed?.forUser(email);
     return view?.enabled ? {
       enabled: true, checkedAt: view.checkedAt,
       sources: view.banks.map(({ institution, status, providerUpdatedAt }) => ({ institution, status, providerUpdatedAt })),
     } : { enabled: false, checkedAt: null, sources: [] };
-  });
+  };
+  if(ledger){
+    const pushKey=notifications(app,pool,ledger,requireAccount,syncStatus);
+    ledgerRoutes(app, ledger, requireAccount, syncStatus,pushKey);
+  }
   if (bankFeed) {
+    app.post("/api/ledger/consult", { config: { rateLimit: { max: 4, timeWindow: "1 minute" } } }, async (request, reply) => {
+      const user = await requireAccount(request);
+      if (!bankFeed.forUser(user.email).enabled) throw new HttpError(403, "Conexão indisponível.");
+      await bankFeed.consult();
+      return reply.code(204).send();
+    });
+    const secret = process.env.PLUGGY_WEBHOOK_SECRET;
+    if (secret && secret.length >= 32 && config.APP_ORIGIN.startsWith("https://")) {
+      app.post("/api/pluggy/events", { bodyLimit: 128_000 }, async (request, reply) => {
+        const provided = Buffer.from(request.headers.authorization ?? "");
+        const expected = Buffer.from("Bearer " + secret);
+        if (request.protocol !== "https" || provided.length !== expected.length || !timingSafeEqual(provided, expected) ||
+            !bankFeed.acceptsEvent(request.body)) throw new HttpError(401, "Evento não autorizado.");
+        void bankFeed.consult(true).catch(() => request.log.warn("Falha ao consultar conexão."));
+        return reply.code(202).send();
+      });
+    }
     app.addHook("onReady", async () => {
       bankFeed.start();
     });

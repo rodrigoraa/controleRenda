@@ -156,7 +156,7 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       ...(payment && { cardId: values.cardId }),
       ...(transfer && { toInstrumentId: values.toInstrumentId }),
       ...(values.due && { due: values.due }),
-      ...(values.category && { category: values.category }),
+      ...(values.category && { category: values.category, ...(values.remember && {remember:true}) }),
       ...(values.notes && { notes: values.notes }),
       ...(credit && { count }),
       planned: values.planned === "on",
@@ -222,6 +222,7 @@ export function NewMovement({ ledger, write, close }: { ledger: Ledger; write: W
       <summary>Mais opções</summary>
       <div className="ledger-form">
         <TextInput name="category" label="Categoria" maxLength={50} />
+        {purchase && <Checkbox name="remember" label="Lembrar para as próximas compras" />}
         <TextInput name="notes" label="Observações" maxLength={500} />
         {defaultDue && <TextInput label="Vencimento da primeira fatura" name="due" type="date" min={date} />}
         {mayRepeat && <>

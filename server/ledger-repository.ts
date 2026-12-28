@@ -1,3 +1,7 @@
+import { classify, normalize } from "../src/lib/automation";
+import { automationData, readRules, saveRule } from "./automation";
+import { tokenHash } from "./security";
+import { possibleDuplicates,type StatementRow } from "../src/lib/statements";
 import type pg from "pg";
 import { addDays, addMonths, dateInMonth, monthOf } from "../src/lib/finance";
 import { legacyAccount, legacyCard, legacyLedger } from "../src/lib/ledger-legacy";
@@ -8,6 +12,7 @@ import { addPersonToBudget } from "../src/lib/people";
 import { ConflictError, NotFoundError, PostgresRepository } from "./repository";
 
 export type LedgerDecision = {
+  category?: string;
   deleted?: boolean;
   cardPurchaseIgnored?: boolean;
   owner?: Owner;
@@ -26,22 +31,45 @@ export type LedgerDecision = {
   refundOf?: string;
 };
 
-function isNewCardPurchase(row: Movement, cutoff: Date) {
-  const cutoffDate = financialDate(cutoff);
-  return row.kind === "purchase" && (row.date > cutoffDate || row.date === cutoffDate &&
-    !!row.occurredAt && !row.occurredAt.endsWith("T00:00:00.000Z") && Date.parse(row.occurredAt) > cutoff.getTime());
+function afterCutoff(row: Movement, cutoff: Date) {
+  const day = financialDate(cutoff);
+  return row.date > day || (row.date === day && !!row.occurredAt &&
+    !row.occurredAt.endsWith("T00:00:00.000Z") && Date.parse(row.occurredAt) > cutoff.getTime());
 }
 
 function bankCandidate(actual: Movement, expected: Movement) {
   if (actual.origin !== "bank" || expected.origin === "bank" || expected.status === "cancelled") return false;
   if (actual.amount !== expected.amount) return false;
-  const compatible = actual.kind === expected.kind ||
-    (actual.kind === "unclassified" && (actual.direction === 1
-      ? ["income", "reimbursement"].includes(expected.kind)
-      : ["expense", "purchase", "bill-payment", "transfer"].includes(expected.kind))) ||
+  if (actual.direction && expected.direction && actual.direction !== expected.direction) return false;
+  if (actual.kind === "purchase" && actual.direction === 1) return false;
+  if (actual.billId && expected.billId && actual.billId !== expected.billId) return false;
+  if (
+    actual.installment &&
+    expected.installment &&
+    (actual.installment.index !== expected.installment.index || actual.installment.count !== expected.installment.count)
+  )
+    return false;
+  if (actual.paymentMethod && expected.paymentMethod && actual.paymentMethod !== expected.paymentMethod) return false;
+  const compatible =
+    actual.kind === expected.kind ||
+    (actual.kind === "unclassified" &&
+      (actual.direction === 1
+        ? ["income", "reimbursement"].includes(expected.kind)
+        : ["expense", "purchase", "bill-payment", "transfer"].includes(expected.kind))) ||
     (actual.kind === "purchase" && expected.kind === "expense");
-  if (!compatible) return false;
-  if (expected.instrumentId !== actual.instrumentId && ![legacyAccount, legacyCard].includes(expected.instrumentId)) return false;
+  if (!compatible && !(expected.batch && expected.kind === "unclassified" && expected.direction === actual.direction))
+    return false;
+  if (expected.provisional) {
+    if (actual.kind !== "purchase" || (expected.instrumentId && actual.instrumentId !== expected.instrumentId))
+      return false;
+    const close =
+      actual.occurredAt &&
+      expected.occurredAt &&
+      Math.abs(Date.parse(actual.occurredAt) - Date.parse(expected.occurredAt)) <= 600_000;
+    return !!close || (actual.date >= addDays(expected.date, -2) && actual.date <= addDays(expected.date, 2));
+  }
+  if (expected.instrumentId !== actual.instrumentId && ![legacyAccount, legacyCard].includes(expected.instrumentId))
+    return false;
   if (actual.date >= addDays(expected.date, -5) && actual.date <= addDays(expected.date, 5)) return true;
   return !!(actual.due && expected.due && actual.due === expected.due);
 }
@@ -53,7 +81,7 @@ export class LedgerRepository {
     this.budgets = new PostgresRepository(pool);
   }
 
-  private async transaction<T>(userId: string, run: (client: pg.PoolClient, budgetId: string) => Promise<T>) {
+  async transaction<T>(userId: string, run: (client: pg.PoolClient, budgetId: string) => Promise<T>) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -87,10 +115,9 @@ export class LedgerRepository {
 
   private async readFrom(client: pg.PoolClient, userId: string, today: string): Promise<Ledger> {
     const { state } = await this.budgets.readBudget(userId, client);
+    const {captures,extra}=await automationData(client,userId);
     const legacy = legacyLedger(state, today);
     const scope = "budget_id=(SELECT id FROM budgets WHERE user_id=$1)";
-    const mode = await client.query<{ card_review_from: Date | null }>("SELECT card_review_from FROM budgets WHERE user_id=$1", [userId]);
-    const cardReview = mode.rows[0].card_review_from !== null;
     const instruments = await client.query(
       `SELECT * FROM ledger_instruments WHERE ${scope} ORDER BY id`, [userId],
     );
@@ -154,12 +181,22 @@ export class LedgerRepository {
         mapped.push(item);
     }
     const replacements = new Map(mapped.flatMap((item) => item.replacementId ? [[item.id, item.replacementId] as const] : []));
-    const allManual = [...legacy.movements, ...rows.filter((row) => row.origin !== "bank")]
-      .filter((row) => !annotations.get(row.id)?.deleted)
+    const allManual = [...captures, ...legacy.movements, ...rows.filter((row) => row.origin !== "bank")]
+      .filter((row) => !annotations.get(row.id)?.deleted && (!row.batch || extra.batches.some(batch=>batch.id===row.batch)))
       .map((row): Movement => {
-        const rescheduledOn = annotations.get(row.id)?.rescheduledOn;
+        const stored = annotations.get(row.id);
+        const rescheduledOn = stored?.rescheduledOn;
         return {
-          ...row, instrumentId: replacements.get(row.instrumentId) ?? row.instrumentId,
+          ...row,
+          ...(row.batch && stored?.kind && {
+            kind: stored.kind,
+            review: stored.kind==="purchase" && row.estimatedDue && !stored.due ? "due" as const : undefined,
+          }),
+          ...(stored?.category && {category:stored.category}),
+          ...(stored?.due && {due:stored.due}),
+          ...(stored?.cardId && {cardId:stored.cardId}),
+          ...(stored?.cancelled && {status:"cancelled"}),
+          instrumentId: replacements.get(row.instrumentId) ?? row.instrumentId,
           ...(row.cardId && { cardId: replacements.get(row.cardId) ?? row.cardId }),
           ...(row.toInstrumentId && { toInstrumentId: replacements.get(row.toInstrumentId) ?? row.toInstrumentId }),
           ...(rescheduledOn && {
@@ -173,18 +210,18 @@ export class LedgerRepository {
       dateInMonth(addMonths(monthOf(today), 11), 31));
     const explicitlyLinked = new Map(manual.flatMap((row) => row.origin === "legacy" && row.candidates?.[0]
       ? [[row.candidates[0], row.id] as const] : []));
-    const bank = cardReview ? [] : rows.filter((row) => row.origin === "bank" && !dismissed.has(row.id));
-    const manualsById = new Set(rows.filter((row) => row.origin === "manual").map((row) => row.id));
-    const pendingCardPurchases = cardReview ? rows.filter((row) =>
-      row.origin === "bank" && row.kind === "purchase" && row.status !== "cancelled" &&
-      !annotations.get(row.id)?.cardPurchaseIgnored && !manualsById.has(`manual:bank:${row.id}`),
-    ).map(({ description, id, instrumentId, date, amount, due, installment, status, kind, owner }): Movement =>
-      ({ description, id, instrumentId, date, amount, due, installment, status, kind, owner })) : undefined;
+    // The former review mode copied bank purchases to manual:bank:<hash>.
+    // Keep those decisions and tombstones even when the provider sends them again.
+    const bank = rows.filter((row) => row.origin === "bank" && !dismissed.has(row.id) &&
+      !annotations.get(row.id)?.cardPurchaseIgnored && !annotations.get("manual:bank:" + row.id)?.deleted);
+    for (const row of manual) {
+      if (row.id.startsWith("manual:bank:")) explicitlyLinked.set(row.id.slice(12), row.id);
+    }
     const instrumentsById = new Map(mapped.map((item) => [item.id, item]));
     const transfers = new Map<string, Movement[]>();
     for (const row of bank) {
       if (row.kind !== "unclassified" || row.status !== "posted" || !row.transferRef ||
-          instrumentsById.get(row.instrumentId)?.kind !== "account" || annotations.has(row.id)) continue;
+          instrumentsById.get(row.instrumentId)?.kind !== "account" || annotations.get(row.id)?.kind || annotations.get(row.id)?.linkedTo) continue;
       const legs = transfers.get(row.transferRef) ?? [];
       legs.push(row);
       transfers.set(row.transferRef, legs);
@@ -213,14 +250,17 @@ export class LedgerRepository {
       const match = matchingId && manualById.get(matchingId);
       const owner = match ? annotations.get(match.id)?.owner ?? match.owner : undefined;
       const candidates = decision?.separate || match ? [] : manual.filter((item) =>
-        !matches.has(item.id) && bankCandidate(row, item)).map((item) => item.id);
-      const review = candidates.length ? "match" : decision?.kind ? undefined : row.review;
+        !matches.has(item.id) && !annotations.get(item.id)?.cancelled && bankCandidate(row, item))
+        .sort((a,b)=>Number(normalize(b.description)===normalize(row.description))-Number(normalize(a.description)===normalize(row.description))).map((item) => item.id);
+      const review = row.review==="missing" ? "missing" : candidates.length ? "match" : decision?.kind || (match && match.kind!=="unclassified" && row.review==="classification") ?
+        (row.estimatedDue && (decision?.kind ?? (match && match.kind)) === "purchase" ? "due" : undefined) : row.review;
       const { candidates: _candidates, transferRef: _transferRef, sourceUpdatedAt: _sourceUpdatedAt, ...base } = row;
       return {
         ...base,
         ...(match && {
-          owner: owner ?? match.owner, kind: match.kind === "expense" && row.kind === "purchase" ? "purchase" : match.kind,
-          category: match.category, group: match.group,
+          ...(decision?.linkedTo && {matchedId:match.id}),
+          owner: owner && owner !== "unknown" ? owner : row.owner, kind: match.kind === "unclassified" ? row.kind : match.kind === "expense" && row.kind === "purchase" ? "purchase" : match.kind,
+          category: annotations.get(match.id)?.category ?? match.category ?? row.category, group: match.group ?? row.group,
           ...(match.toInstrumentId && { toInstrumentId: match.toInstrumentId }),
           ...(match.cardId && { cardId: match.cardId }),
           ...(match.due && !row.due && { due: match.due }),
@@ -237,17 +277,32 @@ export class LedgerRepository {
         ...(fields.refundOf && { review: undefined }),
         ...(fields.group && { review: row.estimatedDue && !fields.due ? "due" : undefined }),
         ...(settledOn && { scheduledOn: row.date, date: settledOn, status: "posted" }),
+        ...(row.review==="missing" && {review:"missing"}),
         ...(cancelled && { status: "cancelled" }) };
     });
+    // A later provider bill supersedes a locally confirmed estimate. Keep the
+    // annotation for history and for snapshots that lack the provider reference.
+    const reported = new Map(bills.rows.map(bill=>[bill.id,bill]));
+    const bankById = new Map(bank.map(row=>[row.id,row]));
+    for (const row of movements) {
+      const source = bankById.get(row.id);
+      const bill = source?.billId && reported.get(source.billId);
+      if (bill && bill.cardId===row.instrumentId && row.kind==="purchase") {
+        row.billId=bill.id;
+        row.due=bill.due;
+        row.estimatedDue=false;
+        if (row.review==="due") row.review=row.installment&&!row.group?"installment":undefined;
+      }
+    }
     const owners = new Map(movements.map((row) => [row.id, row.owner]));
-    return { instruments: mapped, bills: bills.rows.map((bill): LedgerBill => ({
+    return { ...extra, instruments: mapped, bills: bills.rows.map((bill): LedgerBill => ({
       id: bill.id, cardId: bill.cardId, due: bill.due, total: Number(bill.total), payments: bill.payments,
       ...(bill.reviewed_remaining !== null && { remainingReview: {
         amount: Number(bill.reviewed_remaining), on: bill.remaining_reviewed_on, reportedTotal: Number(bill.reviewed_total),
       } }),
     })),
       movements: movements.map((row) => row.refundOf ? { ...row, owner: owners.get(row.refundOf) ?? "unknown" } : row),
-      people: legacy.people, ...(pendingCardPurchases !== undefined && { pendingCardPurchases }) };
+      people: legacy.people };
   }
 
   private async writeInstrument(client: pg.PoolClient, budget: string, item: Instrument) {
@@ -289,7 +344,7 @@ export class LedgerRepository {
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        ON CONFLICT (budget_id,id) DO UPDATE SET kind=EXCLUDED.kind,status=EXCLUDED.status,amount=EXCLUDED.amount,
          occurred_on=EXCLUDED.occurred_on,description=EXCLUDED.description,
-         details=(ledger_movements.details-'review') || EXCLUDED.details
+         details=(ledger_movements.details-'review') || EXCLUDED.details || (CASE WHEN ledger_movements.details ? 'category' THEN jsonb_build_object('category', ledger_movements.details->'category') ELSE '{}'::jsonb END)
        WHERE ledger_movements.origin='bank' AND EXCLUDED.origin='bank' AND
          COALESCE(EXCLUDED.details->>'sourceUpdatedAt','') >= COALESCE(ledger_movements.details->>'sourceUpdatedAt','')`,
       [budget, id, instrumentId, origin ?? "manual", kind, status, amount, date, owner, description, JSON.stringify(details)],
@@ -300,11 +355,11 @@ export class LedgerRepository {
     const account = await this.budgets.findAccount(email);
     if (!account) return;
     await this.transaction(account.id, async (client, budget) => {
-      const mode = await client.query<{ card_review_from: Date | null }>("SELECT card_review_from FROM budgets WHERE id=$1", [budget]);
-      const cutoff = mode.rows[0].card_review_from;
-      const instruments = cutoff ? ledger.instruments.filter((item) => item.kind === "card") : ledger.instruments;
+      const mode = await client.query<{ automation_from: Date | null }>("SELECT automation_from FROM budgets WHERE id=$1", [budget]);
+      const cutoff = mode.rows[0].automation_from;
+      const instruments = ledger.instruments;
       const liveIds = new Set(instruments.map((item) => item.id));
-      const observedMovements = cutoff ? ledger.movements.filter((row) => liveIds.has(row.instrumentId) && isNewCardPurchase(row, cutoff)) : ledger.movements;
+      const observedMovements = cutoff ? ledger.movements.filter((row) => liveIds.has(row.instrumentId) && afterCutoff(row, cutoff)) : ledger.movements;
       for (const institution of unavailable) {
         await client.query("UPDATE ledger_instruments SET sync='unavailable' WHERE budget_id=$1 AND institution=$2", [budget, institution]);
       }
@@ -319,60 +374,28 @@ export class LedgerRepository {
       }
       for (const item of instruments) {
         const previousConnection = absent.some((row) => row.institution === item.institution);
-        await this.writeInstrument(client, budget, { ...item, included: item.included && !previousConnection });
+        await this.writeInstrument(client, budget, { ...item, included: item.included && !previousConnection && !(cutoff && item.kind === "account") });
       }
-      for (const bill of ledger.bills) if (liveIds.has(bill.cardId)) await this.writeBill(client, budget, bill);
+      for (const bill of ledger.bills) if (liveIds.has(bill.cardId) && (!cutoff || bill.due >= financialDate(cutoff))) await this.writeBill(client, budget, bill);
       const owners = await client.query<{ purchase_key: string; owner: Owner | "other" }>(
         "SELECT purchase_key, owner FROM bank_purchase_owners WHERE user_id=$1", [account.id],
       );
       const existing = new Map(owners.rows.map((row) => [row.purchase_key, row.owner]));
+      const rules=await readRules(client,budget);
       for (const row of observedMovements) {
         const owner = existing.get(row.id);
-        await this.writeMovement(client, budget, { ...row, owner: owner && owner !== "other" ? owner : row.owner });
+        await this.writeMovement(client, budget, { ...row, category:classify(row,instruments.find(i=>i.id===row.instrumentId)?.institution,rules), owner: owner && owner !== "other" ? owner : row.owner });
       }
       for (const item of instruments) {
         if (!item.completeFrom) continue;
         const observed = ledger.movements.filter((row) => row.instrumentId === item.id).map((row) => row.id);
         await client.query(
           `UPDATE ledger_movements SET details=details || '{"review":"missing"}'
-           WHERE budget_id=$1 AND instrument_id=$2 AND origin='bank' AND status='pending'
-             AND occurred_on BETWEEN $3 AND $5 AND NOT(id=ANY($4::text[]))`,
-          [budget, item.id, item.completeFrom, observed, financialDate()],
+           WHERE budget_id=$1 AND instrument_id=$2 AND origin='bank' AND ((status='pending'
+             AND occurred_on BETWEEN $3 AND $5 AND NOT(id=ANY($4::text[]))) OR id=ANY($6::text[]))`,
+          [budget, item.id, item.completeFrom, observed, financialDate(), item.missing??[]],
         );
       }
-    });
-  }
-
-  async reviewCardPurchase(userId: string, id: string, action: "register" | "ignore", today: string, expectedAmount?: number, due?: string) {
-    return this.transaction(userId, async (client, budget) => {
-      const ledger = await this.readFrom(client, userId, today);
-      if (ledger.pendingCardPurchases === undefined) throw new NotFoundError("A revisão de compras não está ativa.");
-      const manualId = `manual:bank:${id}`;
-      if (ledger.movements.some((row) => row.id === manualId)) return;
-      const purchase = ledger.pendingCardPurchases.find((row) => row.id === id);
-      if (!purchase) {
-        if (action === "ignore") return;
-        throw new NotFoundError("Compra pendente indisponível.");
-      }
-      if (action === "ignore") {
-        await client.query(
-          `INSERT INTO ledger_decisions(budget_id,movement_id,decision) VALUES($1,$2,'{"cardPurchaseIgnored":true}')
-           ON CONFLICT (budget_id,movement_id) DO UPDATE SET decision=ledger_decisions.decision || EXCLUDED.decision`,
-          [budget, id],
-        );
-        return;
-      }
-      if (purchase.amount !== expectedAmount) throw new ConflictError("O valor da compra mudou. Atualize antes de registrar.");
-      const card = ledger.instruments.find((item) => item.id === purchase.instrumentId);
-      if (card?.kind !== "card" || !card.institution) throw new NotFoundError("Cartão conectado indisponível.");
-      const invoiceDue = due || purchase.due || firstDue(card, purchase.date);
-      if (!invoiceDue || invoiceDue < purchase.date) throw new ConflictError("Informe o vencimento da fatura.");
-      await this.writeMovement(client, budget, {
-        id: manualId, origin: "manual", kind: "purchase", instrumentId: card.id, paymentMethod: "credit",
-        description: purchase.description, amount: purchase.amount, date: purchase.date, due: invoiceDue,
-        owner: purchase.owner === "unknown" ? "me" : purchase.owner, status: purchase.date > today ? "planned" : "posted",
-        recordedAt: new Date().toISOString(),
-      });
     });
   }
 
@@ -485,7 +508,7 @@ export class LedgerRepository {
     });
   }
 
-  async add(userId: string, rows: Movement[]) {
+  async add(userId: string, rows: Movement[],remember=false) {
     return this.transaction(userId, async (client, budget) => {
       const legacy = await this.budgets.readBudget(userId, client);
       const instrumentsUsed = new Set(rows.flatMap((row) => [row.instrumentId, row.cardId, row.toInstrumentId]));
@@ -495,10 +518,17 @@ export class LedgerRepository {
            ON CONFLICT DO NOTHING`, [budget, item.id, item.kind, item.name, item.included],
         );
       }
-      const instruments = await client.query<{ id: string; kind: Instrument["kind"] }>(
-        "SELECT id,kind FROM ledger_instruments WHERE budget_id=$1 AND replacement_id IS NULL", [budget],
+      const instruments = await client.query<{ id: string; kind: Instrument["kind"];institution:Instrument["institution"] }>(
+        "SELECT id,kind,institution FROM ledger_instruments WHERE budget_id=$1 AND replacement_id IS NULL", [budget],
       );
       const kinds = new Map(instruments.rows.map((item) => [item.id, item.kind]));
+      const rules=await readRules(client,budget);
+      const first=rows[0];
+      if(remember && first.category && first.kind==="purchase"){
+        const prior=await client.query("SELECT 1 FROM ledger_movements WHERE budget_id=$1 AND id=$2",[budget,first.id]);
+        if(!prior.rowCount)await saveRule(client,budget,{pattern:first.description,category:first.category,method:first.paymentMethod,
+          institution:instruments.rows.find(i=>i.id===first.instrumentId)?.institution});
+      }
       for (const row of rows) {
         const kind = kinds.get(row.instrumentId);
         if (!kind || (kind === "card" && row.kind !== "purchase") ||
@@ -506,8 +536,104 @@ export class LedgerRepository {
             (row.cardId && kinds.get(row.cardId) !== "card") ||
             (row.owner.startsWith("person_") && !legacy.state.people?.some((person) => person.id === row.owner)))
           throw new NotFoundError("Conta, cartão ou pessoa indisponível.");
-        await this.writeMovement(client, budget, row);
+        await this.writeMovement(client, budget, { ...row, category: row.category || classify(row,instruments.rows.find(i=>i.id===row.instrumentId)?.institution,rules) });
       }
+    });
+  }
+
+  async statement(
+    userId: string,
+    input: {
+      instrumentId: string;
+      digest: string;
+      rows: StatementRow[];
+      confirmedPossible?: number[];
+      selected?: number[];
+    },
+  ) {
+    return this.transaction(userId, async (client, budget) => {
+      const ledger = await this.readFrom(client, userId, financialDate());
+      const account = ledger.instruments.find((i) => i.id === input.instrumentId && !i.replacementId && !i.legacy);
+      if (!account) throw new NotFoundError("Instrumento indisponível.");
+      const keys = input.rows.map(
+        (row) =>
+          "statement:" +
+          tokenHash(JSON.stringify([account.id, row.ref, row.ref.startsWith("id:") ? "" : input.digest])),
+      );
+      const selected = new Set(input.selected);
+      const seen = new Set(ledger.movements.map((row) => row.id));
+      const preview = input.rows.map((row, index) => {
+        const key = keys[index];
+        const existing = seen.has(key);
+        seen.add(key);
+        const candidates = existing ? [] : possibleDuplicates(ledger, account.id, row);
+        const status = existing
+          ? "existing"
+          : candidates.length
+            ? "possible"
+            : row.purchase && row.value < 0
+              ? "new"
+              : "review";
+        return { status, candidates: candidates.slice(0, 5).map((r) => r.description + " · " + r.date) };
+      });
+      if (!input.selected) return { preview };
+      const chosen = input.rows.flatMap((row, index) =>
+        selected.has(index) && preview[index].status !== "existing" ? [{ row, index }] : [],
+      );
+      if (!chosen.length) return { count: 0 };
+      if (chosen.some(({ index }) => preview[index].status === "possible" && !input.confirmedPossible?.includes(index)))
+        throw new ConflictError("Há novas possíveis duplicidades. Selecione novamente o arquivo e revise.");
+      const batch = (
+        await client.query("INSERT INTO statement_batches(budget_id,count) VALUES($1,$2) RETURNING id", [
+          budget,
+          chosen.length,
+        ])
+      ).rows[0].id;
+      for (const { row, index } of chosen) {
+        const card = account.kind === "card";
+        const purchase = row.value < 0 && row.purchase;
+        const due = card ? firstDue(account, row.date) : undefined;
+        const movement: Movement = {
+          id: keys[index],
+          origin: "manual",
+          instrumentId: account.id,
+          batch,
+          description: row.description,
+          owner: "unknown",
+          date: row.date,
+          status: "posted",
+          amount: Math.abs(row.value),
+          direction: row.value < 0 ? -1 : 1,
+          kind: purchase ? "purchase" : "unclassified",
+          paymentMethod: purchase ? (card ? "credit" : "debit") : undefined,
+          due,
+          estimatedDue: card,
+          review: !purchase ? "classification" : card ? "due" : undefined,
+        };
+        movement.category = classify(movement, account.institution, ledger.rules ?? []);
+        await this.writeMovement(client, budget, movement);
+        // Re-activate only a previous undone import of this exact source key.
+        await client.query(
+          `UPDATE ledger_movements m SET details=jsonb_set(details,'{batch}',to_jsonb($3::text))
+          WHERE budget_id=$1 AND id=$2 AND EXISTS(SELECT 1 FROM statement_batches b WHERE b.budget_id=m.budget_id
+            AND b.id::text=m.details->>'batch' AND b.undone_at IS NOT NULL)`,
+          [budget, keys[index], batch],
+        );
+      }
+      return { count: chosen.length };
+    });
+  }
+
+  async undoStatement(userId: string, id: string) {
+    return this.transaction(userId, async (client, budget) => {
+      const ledger = await this.readFrom(client, userId, financialDate());
+      const ids = new Set(ledger.movements.filter((r) => r.batch === id).map((r) => r.id));
+      if (ledger.movements.some((r) => (ids.has(r.id) && r.linkedTo) || (r.refundOf && ids.has(r.refundOf))))
+        throw new ConflictError("O lote contém vínculos confirmados. Desfaça a conciliação primeiro.");
+      await client.query(
+        "UPDATE statement_batches SET undone_at=now() WHERE budget_id=$1 AND id=$2 AND undone_at IS NULL",
+        [budget, id],
+      );
     });
   }
 
@@ -572,31 +698,47 @@ export class LedgerRepository {
     });
   }
 
-  async decide(userId: string, today: string, id: string, decision: LedgerDecision) {
+  async decide(userId: string, today: string, id: string, input: LedgerDecision & {expectedOwner?:Owner; remember?:boolean; unlink?:true}) {
+    const {expectedOwner,remember,unlink,...decision}=input;
     return this.transaction(userId, async (client, budget) => {
       const ledger = await this.readFrom(client, userId, today);
       const row = ledger.movements.find((item) => item.id === id);
       if (!row) throw new NotFoundError("Movimentação indisponível.");
+      if(unlink){
+        if(!row.matchedId || Object.keys(decision).length)throw new ConflictError("Vínculo indisponível.");
+        await client.query("UPDATE ledger_decisions SET decision=decision-'linkedTo' WHERE budget_id=$1 AND movement_id=$2",[budget,id]);
+        return;
+      }
+      if(remember && decision.category) await saveRule(client,budget,{pattern:row.description,category:decision.category,
+        institution:ledger.instruments.find(i=>i.id===row.instrumentId)?.institution, method:row.paymentMethod});
+      if (expectedOwner && row.owner !== expectedOwner) throw new ConflictError("O responsável mudou.");
+      if (decision.owner && (row.linkedTo || row.status === "cancelled")) throw new ConflictError("Movimentação vinculada ou cancelada.");
       if (decision.owner?.startsWith("person_") && !ledger.people?.some((person) => person.id === decision.owner))
         throw new NotFoundError("Pessoa indisponível.");
-      if (decision.linkedTo && (row.origin !== "bank" || !row.candidates?.includes(decision.linkedTo)))
+      if (decision.linkedTo && (row.status==="cancelled" || row.origin !== "bank" || !row.candidates?.includes(decision.linkedTo)))
         throw new ConflictError("Revise os candidatos atualizados antes de vincular.");
-      if (decision.cancelled && row.origin !== "bank" && !row.id.startsWith("legacy-queue:"))
+      if (decision.cancelled && row.origin !== "bank" && !row.provisional && !row.id.startsWith("legacy-queue:"))
         throw new ConflictError("O cancelamento de sincronização só se aplica a registros bancários.");
       if (decision.cardId && !ledger.instruments.some((item) => item.kind === "card" && item.id === decision.cardId))
         throw new NotFoundError("Cartão indisponível.");
       if (decision.billId && !ledger.bills.some((bill) => bill.id === decision.billId && bill.cardId === (decision.cardId ?? row.cardId ?? row.instrumentId)))
         throw new NotFoundError("Fatura indisponível.");
+      if (decision.refundOf) {
+        const original=ledger.movements.find(item=>item.id===decision.refundOf && !item.linkedTo && item.status!=="cancelled");
+        const already=ledger.movements.filter(item=>item.id!==id && item.refundOf===decision.refundOf && item.status!=="cancelled" && !item.linkedTo).reduce((total,item)=>total+item.amount,0);
+        if(!original || already+row.amount>original.amount)throw new ConflictError("Estorno excede o valor da compra disponível.");
+      }
       if (decision.refundOf && ((decision.kind ?? row.kind) !== "refund" ||
           !ledger.movements.some((item) => item.id === decision.refundOf && item.kind === "purchase" &&
             item.instrumentId === row.instrumentId && item.amount >= row.amount && item.date <= row.date)))
         throw new ConflictError("Selecione a compra original vinculada à conta ou cartão do estorno.");
+      if (decision.peerId && decision.kind !== "transfer") throw new ConflictError("Confirme a transferência entre contas.");
       if (decision.kind && !decision.peerId) {
         const card = ledger.instruments.some((item) => item.id === row.instrumentId && item.kind === "card");
         const allowed = card
           ? row.direction === 1 ? ["refund", "bill-payment"] : ["purchase", "expense"]
           : row.direction === 1 ? ["income", "reimbursement", "refund"] : ["purchase", "expense", "bill-payment"];
-        if (row.origin !== "bank" || !allowed.includes(decision.kind) ||
+        if ((row.origin !== "bank" && !row.batch) || !allowed.includes(decision.kind) ||
             (decision.kind === "bill-payment" && (!(decision.due ?? row.due) || (!card && !(decision.cardId ?? row.cardId)))) ||
             (decision.kind === "reimbursement" && ["me", "unknown"].includes(decision.owner ?? row.owner)))
           throw new ConflictError("Tipo incompatível com a origem, o sentido ou os dados da movimentação.");
@@ -604,12 +746,13 @@ export class LedgerRepository {
       if (decision.settledOn && (row.status !== "planned" || decision.settledOn > today))
         throw new ConflictError("Confirme uma movimentação prevista com a data efetiva.");
       const peer = decision.peerId && ledger.movements.find((item) => item.id === decision.peerId);
-      if (decision.peerId && (!peer || row.origin !== "bank" || peer.origin !== "bank" ||
+      if (decision.peerId && (!peer || (!row.batch && row.origin !== "bank") || (!peer.batch && peer.origin !== "bank") ||
           row.instrumentId === peer.instrumentId || !row.direction || !peer.direction ||
           row.direction === peer.direction || row.amount !== peer.amount ||
           row.kind !== "unclassified" || peer.kind !== "unclassified" ||
           ![row.instrumentId, peer.instrumentId].every((instrument) => ledger.instruments.some((item) => item.id === instrument && item.kind === "account"))))
         throw new ConflictError("As duas pontas da transferência precisam estar no extrato e ter o mesmo valor.");
+      if (decision.due && row.kind==="purchase" && decision.due<row.date)throw new ConflictError("Vencimento anterior à compra.");
       if (decision.group && (row.kind !== "purchase" || !row.installment || decision.group !== row.id &&
         !ledger.movements.some((item) => item.group === decision.group && item.instrumentId === row.instrumentId &&
           item.installment?.count === row.installment?.count)))
@@ -622,6 +765,8 @@ export class LedgerRepository {
       const targets = group && decision.owner
         ? ledger.movements.filter((item) => item.id === id || (item.group === group && item.kind === "purchase"))
         : [row];
+      if(expectedOwner && targets.some(target=>target.owner!==expectedOwner && !target.linkedTo))
+        throw new ConflictError("O grupo tem responsáveis diferentes. Revise as parcelas antes de alterar.");
       for (const target of targets) {
         const patch = target.id === id
           ? { ...decision, ...(!decision.owner && groupOwner && { owner: groupOwner }), ...(decision.settledOn && { recordedAt: new Date().toISOString() }),
