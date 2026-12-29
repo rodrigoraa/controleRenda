@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { Alert, Button, Checkbox, NativeSelect, TextInput } from "@mantine/core";
+import { Alert, Button, Checkbox, NativeSelect, Switch, TextInput } from "@mantine/core";
+import { useClipboard } from "@mantine/hooks";
+import { Check, Copy, KeyRound, Smartphone } from "lucide-react";
 import { bankNames } from "../lib/bank-feed";
 import { alertLabels, type AlertKey, type Rule } from "../lib/automation";
 import { dateLabel, money } from "../lib/finance";
@@ -7,101 +9,97 @@ import type { Ledger } from "../lib/ledger";
 import type { StatementRow } from "../lib/statements";
 import { instrumentOptions, type Write } from "./LedgerForms";
 
-type Run = (fn: () => Promise<void>) => Promise<void>;
-type Props = { ledger: Ledger; write: Write; run: Run; busy: boolean };
-function Panel({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <details className="ledger-panel ledger-disclosure">
-      <summary>{title}</summary>
-      <div className="ledger-form">{children}</div>
-    </details>
-  );
+export type SettingsActions = {
+  ledger: Ledger; write: Write; run: (fn: () => Promise<void>) => Promise<void>; busy: boolean;
+};
+
+function CopyValue({ value, label, children }: { value: string; label: string; children?: ReactNode }) {
+  const clipboard = useClipboard();
+  return <div>
+    <div className="settings-copy">
+      <code>{children ?? value}</code>
+      <Button variant="subtle" aria-label={clipboard.copied ? "Copiado" : label} title={label}
+        onClick={() => clipboard.copy(value)}>
+        {clipboard.copied ? <Check size={18} /> : <Copy size={18} />}
+      </Button>
+    </div>
+    <small role="status">{clipboard.error ? "Selecione o texto e copie manualmente." : clipboard.copied && "Copiado"}</small>
+  </div>;
 }
-function Devices({ ledger, write, run, busy }: Props) {
+
+export function Devices({ ledger, write, run, busy }: SettingsActions) {
   const [token, setToken] = useState("");
-  return (
-    <Panel title="Atalhos do iPhone">
-      <ol>
-        <li>Gere uma chave por aparelho e copie-a para o Atalho. Ela aparece uma única vez.</li>
-        <li>
-          No Atalhos, abra Automação → Transação → Quando eu aproximar. Escolha o cartão e a execução imediata, se
-          disponível.
-        </li>
-        <li>
-          Gere um UUID por compra, formate a data em ISO 8601 com fuso e multiplique o valor em reais por 100,
-          arredondando para inteiro.
-        </li>
-        <li>
-          Adicione Obter Conteúdo de URL. Use POST em <code>{location.origin}/api/captures</code>, cabeçalho
-          Authorization com <code>Bearer SUA_CHAVE</code> e corpo JSON.
-        </li>
-        <li>
-          Envie eventId (UUID), amount (centavos, número) e occurredAt (data). Se disponíveis, inclua merchant, card
-          (apelido), method (credit ou debit) e instrumentId. Não envie o número do cartão. Em reenvios, reutilize o
-          mesmo evento.
-        </li>
-      </ol>
-      <p>
-        Se o valor não estiver disponível, aguarde o banco. O aviso provisório não altera o saldo. Confirme o vínculo na
-        compra oficial.
-      </p>
-      <details>
-        <summary>Identificadores opcionais</summary>
-        {ledger.instruments
-          .filter((i) => i.institution)
-          .map((i) => (
-            <p key={i.id}>
-              {i.name} · <code>{i.id}</code>
-            </p>
-          ))}
-      </details>
-      <form
-        className="ledger-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const name = new FormData(e.currentTarget).get("name");
-          void run(async () => setToken((await write<{ token: string }>("/ledger/devices", "POST", { name })).token));
-        }}
-      >
-        <TextInput name="name" label="Nome do dispositivo" maxLength={60} required />
-        <Button type="submit" disabled={busy || !!token}>
-          Gerar chave
-        </Button>
-      </form>
-      {token && (
-        <Alert>
-          <code>{token}</code>
-          <Button variant="subtle" onClick={() => setToken("")}>
-            Ocultar chave
-          </Button>
-        </Alert>
-      )}
-      {ledger.devices?.map((d) => (
-        <div className="ledger-inline" key={d.id}>
-          {d.name}
-          <Button
-            color="red"
-            variant="subtle"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                await write("/ledger/devices/" + d.id, "DELETE");
-                setToken("");
-              })
-            }
-          >
-            Revogar
-          </Button>
+  const [revoking, setRevoking] = useState("");
+  const linked = ledger.instruments.filter(i => i.institution);
+  return <>
+    <p>Receba avisos de compras do Apple Pay em Pendências. O saldo só muda com a movimentação oficial.</p>
+    {!!ledger.devices?.length && <div>
+      <h3>Dispositivos com acesso</h3>
+      {ledger.devices.map(d => <div className="settings-device" key={d.id}>
+        <div className="settings-row">
+          <Smartphone size={19} aria-hidden="true" /><span>{d.name}</span>
+          <Button variant="subtle" color="red" disabled={busy || !!token} size="sm"
+            aria-label={`Revogar acesso de ${d.name}`} onClick={() => setRevoking(d.id)}>Revogar</Button>
         </div>
-      ))}
-    </Panel>
-  );
+        {revoking === d.id && <Alert color="yellow">
+          O aparelho deixará de enviar avisos. As compras já registradas serão mantidas.
+          <div className="ledger-inline">
+            <Button color="red" disabled={busy} onClick={() => void run(async () => {
+              await write("/ledger/devices/" + d.id, "DELETE");
+              setRevoking("");
+            })}>Confirmar revogação</Button>
+            <Button variant="subtle" disabled={busy} onClick={() => setRevoking("")}>Cancelar</Button>
+          </div>
+        </Alert>}
+      </div>)}
+    </div>}
+    <div>
+      <h3>Endereço para o atalho</h3>
+      <CopyValue value={location.origin + "/api/captures"} label="Copiar endereço">
+        {location.origin}<wbr />/api/captures
+      </CopyValue>
+    </div>
+    {token ? <div className="settings-key">
+      <h3>Chave do dispositivo</h3>
+      <p>Copie a chave antes de sair. Ela só aparece uma vez. Evite compartilhar prints desta tela.</p>
+      <CopyValue value={token} label="Copiar chave" />
+      <Button variant="light" onClick={() => setToken("")}>Ocultar chave</Button>
+    </div> : <form className="ledger-form" onSubmit={event => {
+      event.preventDefault();
+      const name = new FormData(event.currentTarget).get("name");
+      setRevoking("");
+      void run(async () => setToken((await write<{ token: string }>("/ledger/devices", "POST", { name })).token));
+    }}>
+      <TextInput name="name" label="Nome do dispositivo" placeholder="Ex. iPhone pessoal" maxLength={60} required />
+      <Button leftSection={<KeyRound size={17} />} type="submit" disabled={busy}>Gerar chave</Button>
+    </form>}
+    <details>
+      <summary>Como configurar no iPhone</summary>
+      <ol>
+        <li>Crie uma chave por aparelho. No app Atalhos, abra Automação → Transação → Quando eu aproximar. Escolha o cartão e a execução imediata, se disponível.</li>
+        <li>Use o Valor da transação em reais. Multiplique por 100 e arredonde para inteiro. Se o valor estiver vazio, aguarde o banco.</li>
+        <li>Formate a data atual em ISO 8601 com fuso. Para o identificador, use um UUID ou combine a data no formato <code>yyyyMMddHHmmssSSS</code>, um hífen e um número aleatório de seis dígitos, sem espaços.</li>
+        <li>Em Obter Conteúdo de URL, use o endereço acima e o método POST. Em Cabeçalhos, defina <code>Authorization</code> como <code>Bearer SUA_CHAVE</code> e <code>Content-Type</code> como <code>application/json</code>.</li>
+        <li>No corpo JSON, preencha <code>eventId</code> com o identificador, <code>amount</code> com o número em centavos, <code>occurredAt</code> com a data e <code>source</code> com <code>wallet</code>. Ao reenviar o mesmo aviso, reutilize o identificador e os dados originais.</li>
+      </ol>
+      <p>Quando a compra chegar pelo banco, confirme o vínculo no Controle Renda.</p>
+    </details>
+    <details>
+      <summary>Identificadores opcionais</summary>
+      <p>Use <code>merchant</code> para o comerciante e <code>card</code> para o apelido do cartão. Nunca envie o número completo. Omita campos vazios.</p>
+      <p>Se souber a modalidade, use <code>method</code> com <code>credit</code> ou <code>debit</code>. Para <code>instrumentId</code>, escolha o cartão no crédito ou a conta de origem no débito.</p>
+      {linked.map(i => <div key={i.id}>
+        <strong>{i.name}</strong>
+        <CopyValue value={i.id} label={`Copiar identificador de ${i.name}`} />
+      </div>)}
+    </details>
+  </>;
 }
-function Rules({ ledger, write, run, busy }: Props) {
+export function Rules({ ledger, write, run, busy }: SettingsActions) {
   const [editing, edit] = useState<Rule>();
   return (
-    <Panel title="Regras de categoria">
-      <p>Vale para novos lançamentos. A regra compatível alterada por último tem prioridade.</p>
+    <>
+      <p>Classifique novos lançamentos automaticamente. Se mais de uma regra servir, vale a última alterada.</p>
       <form
         className="ledger-form"
         key={editing?.id ?? "add"}
@@ -145,13 +143,14 @@ function Rules({ ledger, write, run, busy }: Props) {
             { value: "cash", label: "Dinheiro" },
           ]}
         />
-        <Button type="submit" disabled={busy}>
-          Salvar regra
-        </Button>
+        <div className="ledger-inline">
+          <Button type="submit" disabled={busy}>Salvar regra</Button>
+          {editing && <Button variant="subtle" disabled={busy} onClick={() => edit(undefined)}>Cancelar</Button>}
+        </div>
       </form>
       {ledger.rules?.map((r) => (
-        <div key={r.id} className="ledger-inline">
-          {r.pattern} · {r.category}
+        <div key={r.id} className="settings-row">
+          <span><strong>{r.pattern}</strong><small>{r.category}</small></span>
           <Button variant="subtle" onClick={() => edit(r)}>
             Editar
           </Button>
@@ -170,22 +169,19 @@ function Rules({ ledger, write, run, busy }: Props) {
           </Button>
         </div>
       ))}
-    </Panel>
+    </>
   );
 }
 const labels = { existing: "Já existe", possible: "Possível duplicidade", review: "Revisar tipo", new: "Nova" };
 type Preview = { status: keyof typeof labels; candidates: string[] }[];
-function Statements({ ledger, write, busy, run }: Props) {
+export function Statements({ ledger, write, busy, run }: SettingsActions) {
   const instruments = ledger.instruments.filter((i) => !i.replacementId && !i.legacy);
   const [instrumentId, choose] = useState(instruments[0]?.id ?? "");
-  const [data, set] = useState<{ digest: string; rows: StatementRow[]; preview: Preview }>();
+  const [data, set] = useState<{ fileName: string; digest: string; rows: StatementRow[]; preview: Preview }>();
   const [selected, select] = useState<number[]>([]);
   return (
-    <Panel title="Importar extrato">
-      <p>
-        OFX, CSV ou primeira planilha XLSX em reais. Use Data, Descrição, Valor com sinal e, se houver, ID e Operação.
-        PDF somente com texto e sinal explícito. Até 1.000 linhas e 5 MB.
-      </p>
+    <>
+      <p>Escolha um extrato em reais e confira cada lançamento antes de importar. Aceitamos OFX, CSV, XLSX e PDF de até 5 MB e 1.000 linhas.</p>
       {instruments.length ? (
         <>
           <NativeSelect
@@ -198,6 +194,7 @@ function Statements({ ledger, write, busy, run }: Props) {
               set(undefined);
             }}
           />
+          <label className="settings-file">{data ? "Trocar extrato" : "Selecionar extrato"}
           <input
             aria-label="Selecionar extrato"
             type="file"
@@ -214,26 +211,33 @@ function Statements({ ledger, write, busy, run }: Props) {
                     ...parsed,
                     instrumentId,
                   });
-                  set({ ...parsed, preview });
+                  set({ ...parsed, preview, fileName: file.name });
                   select(preview.flatMap((p, i) => (p.status === "new" ? [i] : [])));
                 });
             }}
-          />
+          /></label>
+          <details>
+            <summary>Como preparar o arquivo</summary>
+            <p>Use as colunas Data, Descrição e Valor com sinal. Inclua ID e Operação se houver. No XLSX, usamos a primeira planilha. O PDF precisa ter texto selecionável e valores com sinal explícito.</p>
+          </details>
         </>
       ) : (
         <p>Cadastre uma conta ou cartão primeiro.</p>
       )}
       {data && (
         <>
-          <p>
-            {data.rows.length} movimentações · Entradas {money(data.rows.reduce((s, r) => s + Math.max(0, r.value), 0))}{" "}
-            · Saídas {money(data.rows.reduce((s, r) => s - Math.min(0, r.value), 0))}
-          </p>
-          {Object.entries(labels).map(([v, label]) => (
-            <span key={v}>
-              {label} · {data.preview.filter((p) => p.status === v).length}
-            </span>
-          ))}
+          <div className="settings-preview">
+            <h3>Prévia do extrato</h3>
+            <small>{data.fileName}</small>
+            <dl className="ledger-results">
+              <div><dt>Entradas</dt><dd>{money(data.rows.reduce((s, r) => s + Math.max(0, r.value), 0))}</dd></div>
+              <div><dt>Saídas</dt><dd>{money(data.rows.reduce((s, r) => s - Math.min(0, r.value), 0))}</dd></div>
+            </dl>
+            <small>{Object.entries(labels).flatMap(([status, label]) => {
+              const count = data.preview.filter(row => row.status === status).length;
+              return count ? [`${label} · ${count}`] : [];
+            }).join(" / ")}</small>
+          </div>
           <Button
             variant="light"
             onClick={() => select(data.preview.flatMap((p, i) => (["new", "review"].includes(p.status) ? [i] : [])))}
@@ -272,8 +276,8 @@ function Statements({ ledger, write, busy, run }: Props) {
         </>
       )}
       {ledger.batches?.map((b) => (
-        <div key={b.id}>
-          {new Date(b.created).toLocaleString("pt-BR")} · {b.count} linhas
+        <div className="settings-batch" key={b.id}>
+          <small>{new Date(b.created).toLocaleString("pt-BR")} · {b.count} {b.count === 1 ? "linha" : "linhas"}</small>
           <Button
             variant="subtle"
             disabled={busy}
@@ -288,10 +292,10 @@ function Statements({ ledger, write, busy, run }: Props) {
           </Button>
         </div>
       ))}
-    </Panel>
+    </>
   );
 }
-function Preferences({ ledger, write, run, busy }: Props) {
+export function Preferences({ ledger, write, run, busy }: SettingsActions) {
   const muted = ledger.muted ?? [];
   async function push(enable: boolean) {
     if (enable && (await Notification.requestPermission()) !== "granted")
@@ -309,9 +313,12 @@ function Preferences({ ledger, write, run, busy }: Props) {
     }
   }
   return (
-    <Panel title="Avisos">
-      {(Object.keys(alertLabels) as AlertKey[]).map((key) => (
-        <Checkbox
+    <>
+      <p>Escolha quais avisos deseja receber no Controle Renda.</p>
+      <div className="settings-switches">{(Object.keys(alertLabels) as AlertKey[]).map((key) => (
+        <Switch
+          labelPosition="left"
+          size="md"
           key={key}
           label={alertLabels[key]}
           checked={!muted.includes(key)}
@@ -324,7 +331,8 @@ function Preferences({ ledger, write, run, busy }: Props) {
             )
           }
         />
-      ))}
+      ))}</div>
+      <h3>Notificações neste aparelho</h3>
       {ledger.pushKey && "PushManager" in window && "serviceWorker" in navigator && "Notification" in window ? (
         <>
           <Button disabled={busy} onClick={() => void run(() => push(true))}>
@@ -335,18 +343,8 @@ function Preferences({ ledger, write, run, busy }: Props) {
           </Button>
         </>
       ) : (
-        <p>Para avisos fora do app, configure Web Push no servidor. No iPhone, adicione o site à Tela de Início.</p>
+        <p>Para avisos fora do app, ative o Web Push no servidor. No iPhone, adicione o site à Tela de Início e abra pelo ícone.</p>
       )}
-    </Panel>
-  );
-}
-export function AutomationSettings(props: Props) {
-  return (
-    <>
-      <Devices {...props} />
-      <Statements {...props} />
-      <Rules {...props} />
-      <Preferences {...props} />
     </>
   );
 }

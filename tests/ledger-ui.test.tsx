@@ -590,6 +590,7 @@ it("só lê o orçamento anterior ao revisar a importação e confirma com a rev
   const user = userEvent.setup();
   await screen.findByText("Saldo disponível hoje");
   await user.click(screen.getByRole("button", { name: "Configurações" }));
+  await user.click(screen.getByRole("button", { name: "Dados e backups" }));
   await user.click(screen.getByText("Importar dados da versão anterior"));
   expect(calls).toEqual([]);
   await user.click(screen.getByRole("button", { name: "Revisar dados antigos deste navegador" }));

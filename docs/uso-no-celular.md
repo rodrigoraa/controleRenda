@@ -9,10 +9,18 @@ A interface prioriza o uso diário no telefone e mantém a navegação pelo comp
 - **Cartões** mostra os valores em aberto e os pagamentos de cada fatura.
 - **Futuro** reúne o gráfico, a agenda mensal e a simulação de compras. Toque em **Ver fatura** para abrir os detalhes do cartão. A simulação com repasses programados mantém o saldo previsto no Início inalterado.
 
+### Configurações
+
+Toque na engrenagem e escolha um assunto. No celular, a seta **Configurações** volta à lista. No computador, a lista fica ao lado da opção aberta.
+
+- Toque no seu **nome** para alterar a senha ou sair da conta.
+- Em **Meu dinheiro**, gerencie contas, cartões, pessoas e conexões bancárias. O interruptor ao lado do saldo define se a conta entra nas projeções.
+- Em **Automação**, configure os [Atalhos do iPhone](atalhos-iphone.md), as regras de categoria e os avisos.
+- Em **Dados**, confira o extrato antes de confirmar a importação ou exporte as movimentações para consulta. O backup completo continua no servidor.
+
 ## Referência da versão anterior
 
 As instruções a seguir valem para instalações com `FINANCE_LEGACY_MODE=true`. A barra inferior dessa versão contém cinco atalhos.
-
 
 - **Visão Geral:** saldo de hoje, entradas, saídas, faturas e previsão para o mês seguinte.
 - **Lançamentos:** busca, filtros e cartões com os detalhes de cada movimentação.

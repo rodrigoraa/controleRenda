@@ -17,9 +17,9 @@ Você vai criar **um atalho que envia os dados** e **uma automação que chama o
 
 1. Entre no Controle Renda com a conta que receberá as compras.
 2. Toque na engrenagem e abra **Configurações → Atalhos do iPhone**.
-3. Anote o endereço mostrado em **Obter Conteúdo de URL**. Ele termina em `/api/captures`.
+3. Em **Endereço para o atalho**, toque no ícone de copiar e guarde o endereço para a ação **Obter Conteúdo de URL**. Ele termina em `/api/captures`.
 4. Em **Nome do dispositivo**, escreva, por exemplo, `iPhone pessoal`. Toque em **Gerar chave**.
-5. Copie a chave para o cabeçalho do atalho descrito abaixo. Ela aparece uma única vez. Depois de colá-la, volte ao sistema e toque em **Ocultar chave**.
+5. Toque no ícone de copiar ao lado da chave e use-a no cabeçalho do atalho descrito abaixo. Copie-a antes de sair da tela. Ela aparece uma única vez. Depois de colá-la, volte ao sistema e toque em **Ocultar chave**.
 
 > A chave permite enviar avisos para a sua conta. Quem abrir o editor do atalho poderá vê-la. Não compartilhe o atalho com a chave, não a coloque no endereço e não envie capturas de tela dela. Se perdê-la, revogue e gere outra. Nunca use a senha do banco ou o segredo do Pluggy.
 
@@ -154,4 +154,4 @@ O identificador criado pelo iPhone é independente do ID bancário. O vínculo e
 | Erro 429 | Aguarde um minuto. O limite é de 30 chamadas por minuto por IP. |
 | Dois avisos para a mesma compra | Confira se existem duas automações ativas. Dispense apenas o aviso provisório excedente. |
 
-Para desativar, abra **Atalhos → Automação** e desabilite a automação. No Controle Renda, abra **Configurações → Atalhos do iPhone** e toque em **Revogar** ao lado do aparelho. Faça isso também se perder o iPhone ou expuser a chave. A revogação impede novos envios e preserva o histórico.
+Para desativar, abra **Atalhos → Automação** e desabilite a automação. No Controle Renda, abra **Configurações → Atalhos do iPhone** e toque em **Revogar** ao lado do aparelho e depois em **Confirmar revogação**. Faça isso também se perder o iPhone ou expuser a chave. A revogação impede novos envios e preserva o histórico.

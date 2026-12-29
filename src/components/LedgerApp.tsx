@@ -1,21 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, Button, Checkbox, NativeSelect, Radio, TextInput } from "@mantine/core";
 import { CalendarDays, ChevronLeft, ChevronRight, CreditCard, House, List, Plus, Settings, Wallet } from "lucide-react";
-import { AutomationSettings } from "./AutomationSettings";
+import { SettingsView, type SettingsSection } from "./LedgerSettings";
 import { alerts, alertLabels, pixSuggestions } from "../lib/automation";
 import { personName } from "../lib/people";
-import { apiRequest, fetchBudget, serverPersistence, type AuthUser } from "../lib/api";
+import { apiRequest, type AuthUser } from "../lib/api";
 import { bankNames } from "../lib/bank-feed";
 import { addMonths, dateLabel, money, monthLabel, monthOf, parseMoney, shortDate } from "../lib/finance";
-import { calculateLedger, canDeleteMovement, canEditMovementDate, financialDate, type Instrument, type Ledger, type Movement } from "../lib/ledger";
+import { calculateLedger, canDeleteMovement, canEditMovementDate, financialDate, type Ledger, type Movement } from "../lib/ledger";
 import type { DeleteScope } from "../lib/entry-editing";
 import type { Owner, State } from "../lib/types";
 import { originLabels, movementOrigin } from "../lib/statement-summary";
 import { StatementSummary } from "./StatementSummary";
-import { parseBackup } from "../lib/validation";
-import type { LoadedBudget } from "../lib/persistence";
 import { ThemeToggle } from "../ui/theme";
-import { AccountPanel } from "./AccountPanel";
 import { Modal } from "./Modal";
 import { EditMovementDate, formatAmount, instrumentOptions, movementName, NewInstrument, NewMovement, peopleOptions, PurchaseSimulation, statusName, type Write } from "./LedgerForms";
 import "../ui/ledger.css";
@@ -49,6 +46,7 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
   user: AuthUser; onLogout: () => Promise<void>; legacyBudget?: State | null;
 }) {
   const [ledger, setLedger] = useState<Ledger | null>(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [page, setPage] = useState<View>("home");
   const [dialog, setDialog] = useState<"movement" | "instrument" | null>(null);
   const [removing, setRemoving] = useState<Movement | null>(null);
@@ -103,10 +101,12 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
     setNotice("");
     try {
       const result = await apiRequest<T>(path, method, payload, user.id);
+      // The same endpoint returns a read-only preview before the user confirms an import.
+      if (path === "/ledger/statements" && result && typeof result === "object" && "preview" in result) return result;
       await refresh();
       if (path === "/ledger/people" && (payload as {movementId?:string}).movementId)
         setUndo({ id: (payload as {movementId:string}).movementId, owner: (result as {id:string}).id });
-      setNotice("Alteração salva.");
+      setNotice(path === "/ledger/consult" ? "Consulta solicitada." : "Alteração salva.");
       return result;
     } finally {
       setSaving(false);
@@ -122,6 +122,11 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
       setError(failure instanceof Error ? failure.message : "Não foi possível salvar a decisão.");
     }
   };
+  useEffect(() => {
+    if (page !== "settings" || !notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 3000);
+    return () => window.clearTimeout(timer);
+  }, [notice, page]);
   const destination = useRef<"reviews" | { bill: string } | undefined>(undefined);
   useEffect(() => {
     const target = destination.current;
@@ -141,6 +146,10 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
     setReviewOnly(target === "reviews");
     setPage(next);
     setNotice("");
+  };
+  const openSettings = (section: SettingsSection | null = null) => {
+    setSettingsSection(section);
+    go("settings");
   };
   const notices = new Set(ledger && overview ? alerts(ledger, overview, today).map(item => item.key) : []);
   const reviews = ledger?.movements.filter(row => row.review && row.status !== "cancelled" && !row.linkedTo) ?? [];
@@ -167,18 +176,18 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
         {nav}
         <div className="ledger-header-actions">
           <ThemeToggle />
-          <button type="button" className="ledger-icon" aria-label="Configurações" onClick={() => go("settings")}><Settings size={22} /></button>
+          <button type="button" className="ledger-icon" aria-label="Configurações" aria-current={page === "settings" ? "page" : undefined} onClick={() => openSettings()}><Settings size={22} /></button>
         </div>
       </div>
     </header>
-    <main className="ledger-main" aria-busy={!ledger && !error}>
-      <div className="ledger-page-heading">
+    <main className={page === "settings" ? "ledger-main settings-main" : "ledger-main"} aria-busy={!ledger && !error}>
+      {page !== "settings" && <div className="ledger-page-heading">
         <div>
           {page !== "home" && <p>Controle Renda</p>}
-          <h1>{tabs.find((tab) => tab.id === page)?.label ?? "Configurações"}</h1>
+          <h1>{tabs.find((tab) => tab.id === page)?.label}</h1>
         </div>
         {ledger && <Button leftSection={<Plus size={17} />} onClick={() => setDialog("movement")}>Novo lançamento</Button>}
-      </div>
+      </div>}
       {error && <Alert color="red" role="alert">
         {error} <button className="ledger-link" type="button" onClick={() => void refresh()}>Atualizar dados</button>
       </Alert>}
@@ -191,8 +200,8 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
         </Alert>}
         {page==="home" && overview.accounts.some(item=>item.institution && !item.included) && <details className="ledger-disclosure"><summary>Contas fora do saldo</summary>
           <p>Confira em Configurações se as contas conectadas são as mesmas que você cadastrou manualmente antes de somá-las.</p>
-          <button className="ledger-link" onClick={()=>go("settings")}>Revisar contas</button></details>}
-        {overview.selectionRequired && <Alert color="yellow">
+          <button className="ledger-link" onClick={() => openSettings("accounts")}>Revisar contas</button></details>}
+        {page !== "settings" && overview.selectionRequired && <Alert color="yellow">
           A conta legada pode representar o saldo de um banco conectado. Em Configurações, vincule a conta correspondente ou confirme que os saldos são separados.
         </Alert>}
         {page === "home" && (overview.accounts.some((account) => account.included && account.stale) ||
@@ -281,7 +290,7 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
               <button className="ledger-link" type="button" onClick={() => go("movements")}>Ver movimentações</button>
             </section>
             <div className="ledger-home-details">
-              {ledger.bankSync?.enabled && <button className="ledger-link" onClick={() => go("settings")}>
+              {ledger.bankSync?.enabled && <button className="ledger-link" onClick={() => openSettings("banks")}>
                 Bancos · {notices.has("reconnect") ? alertLabels.reconnect : ledger.bankSync.sources.some(s => s.status !== "ready")
                   ? "Verificar conexão" : ledger.bankSync.checkedAt ? "Consulta " + new Date(ledger.bankSync.checkedAt).toLocaleTimeString("pt-BR", {hour:"2-digit",minute:"2-digit"}) : "Consultando"}
               </button>}
@@ -334,7 +343,7 @@ export function LedgerApp({ user, onLogout, legacyBudget }: {
               lowest: lows.length ? Math.min(...lows) : null };
           }} />
         </>}
-        {page === "settings" && <SettingsView user={user} onLogout={onLogout} ledger={ledger} overview={overview}
+        {page === "settings" && <SettingsView section={settingsSection} select={openSettings} user={user} onLogout={onLogout} ledger={ledger} overview={overview}
           write={write} openInstrument={() => setDialog("instrument")} legacyBudget={legacyBudget} refresh={refresh} />}
         {dialog === "movement" && <NewMovement ledger={ledger} write={write} close={() => setDialog(null)} />}
         {dialog === "instrument" && <NewInstrument write={write} close={() => setDialog(null)} />}
@@ -819,180 +828,4 @@ function BillRemainingReview({ bill, write }: { bill: Overview["bills"][number];
     {error && <Alert color="red" role="alert">{error}</Alert>}
     <Button type="submit" variant="light" size="compact-sm" loading={saving}>Confirmar valor em aberto</Button>
   </form>;
-}
-
-function SettingsView({ ledger, overview, user, onLogout, write, openInstrument, legacyBudget, refresh }: {
-  ledger: Ledger; overview: Overview; user: AuthUser; onLogout: () => Promise<void>; write: Write; openInstrument: () => void;
-  legacyBudget?: State | null; refresh: () => Promise<void>;
-}) {
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [name, setName] = useState("");
-  const [legacyImport, setLegacyImport] = useState<{ state: State; current: LoadedBudget } | null>(null);
-  async function prepareLegacyImport(source: File | State) {
-    setLegacyImport(null);
-    await run(async () => {
-      const state = source instanceof File ? parseBackup(await source.text()) : source;
-      const current = await fetchBudget(user.id);
-      setLegacyImport({ state, current });
-    });
-  }
-  function download() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(ledger, null, 2)], { type: "application/json;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `controle-renda-movimentacoes-${financialDate()}.json`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-  async function run(action: () => Promise<void>) {
-    setError("");
-    setBusy(true);
-    try { await action(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "Não foi possível concluir."); }
-    finally { setBusy(false); }
-  }
-  async function createPerson(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    await run(async () => {
-      await write("/ledger/people", "POST", { name });
-      setName("");
-    });
-  }
-  return <div className="ledger-columns">
-    <section className="ledger-panel">
-      <h2>Contas e cartões</h2>
-      <AccountList accounts={overview.accounts} />
-      <p>Selecione as contas que entram no saldo e nas projeções.</p>
-      <div className="ledger-form">
-        {overview.accounts.map((account) => <Checkbox key={account.id} label={account.name} checked={account.included} disabled={busy || !!account.replacementId}
-          onChange={(event) => {
-            const included = event.currentTarget.checked;
-            void run(() => write(`/ledger/instruments/${encodeURIComponent(account.id)}/selection`, "PUT", { included }));
-          }} />)}
-        {overview.selectionRequired && <Button variant="light" disabled={busy}
-          onClick={() => void run(() => write("/ledger/instruments/legacy-account/selection", "PUT", { included: true, confirmIndependent: true }))}>Confirmar conta legada independente</Button>}
-        {ledger.instruments.filter((item) => item.legacy).map((item) => <LegacyLink key={item.id} instrument={item}
-          options={ledger.instruments.filter((option) => !option.legacy && option.kind === item.kind)}
-          write={write} />)}
-        {overview.accounts.filter((item) => !item.institution && !item.replacementId).map((account) =>
-          <ManualBalance key={account.id} account={account} write={write} />)}
-        <Button variant="light" onClick={openInstrument}>Cadastrar conta ou cartão</Button>
-      </div>
-    </section>
-    <section className="ledger-panel">
-      <h2>Pessoas</h2>
-      <ul className="ledger-simple-list">{peopleOptions(ledger).slice(1).map((person) => <li key={person.value}>{person.label}</li>)}</ul>
-      <form className="ledger-form" onSubmit={(event) => void createPerson(event)}>
-        <TextInput label="Nome da pessoa" value={name} onChange={(event) => setName(event.currentTarget.value)} maxLength={60} required />
-        <Button type="submit" variant="light" loading={busy}>Adicionar pessoa</Button>
-      </form>
-    </section>
-    <section className="ledger-panel">
-      <h2>Conexões bancárias</h2>
-      {ledger.bankSync?.enabled && <p>Última consulta · {ledger.bankSync.checkedAt ? new Date(ledger.bankSync.checkedAt).toLocaleString("pt-BR") : "Em andamento"}</p>}
-      {ledger.bankSync?.sources.map((source) => <p key={source.institution}>
-        {bankNames[source.institution]} · {source.status === "ready" ? "Consulta concluída" :
-          source.status === "reconnect" ? "Renove o consentimento no Pluggy Passport" : "Consulta incompleta ou indisponível"}
-        {source.providerUpdatedAt ? ` · Provedor atualizado em ${new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Cuiaba" }).format(new Date(source.providerUpdatedAt))}` : ""}
-      </p>)}
-      {ledger.instruments.some((item) => item.institution) ? <ul className="ledger-simple-list">
-        {ledger.instruments.filter((item) => item.institution).map((item) => <li key={item.id}>{item.name}
-          <strong>{item.sync === "ready" ? "Sincronizado" : item.sync === "partial" ? "Dados incompletos" : "Indisponível"}</strong></li>)}
-      </ul> : <p>Nenhuma conexão sincronizada.</p>}
-      {ledger.bankSync?.enabled ? <>
-        <p>Consulta os dados disponíveis, sem forçar o banco. Intervalo mínimo de um minuto.</p>
-        <Button variant="light" loading={busy} onClick={() => void run(()=>write("/ledger/consult","POST"))}>Consultar novamente</Button>
-      </> : <Button variant="light" onClick={() => void refresh()}>Atualizar leitura</Button>}
-    </section>
-    <AutomationSettings ledger={ledger} write={write} run={run} busy={busy}/>
-    <section className="ledger-panel">
-      <h2>Dados e backups</h2>
-      <p>Exporte as movimentações para consulta. O backup restaurável completo é feito no servidor.</p>
-      <Button variant="light" onClick={download}>Exportar movimentações</Button>
-      <details className="ledger-disclosure"><summary>Importar dados da versão anterior</summary><div className="ledger-form">
-        <label>Selecionar backup legado <input type="file" disabled={busy} accept=".json,application/json" onChange={(event) => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = "";
-          if (file) void prepareLegacyImport(file);
-        }} /></label>
-        {legacyBudget && <Button variant="light" disabled={busy} onClick={() => void prepareLegacyImport(legacyBudget)}>Revisar dados antigos deste navegador</Button>}
-        {legacyImport && <Alert color="yellow">
-          A importação contém {legacyImport.state.entries.length} lançamentos e substitui o orçamento da versão anterior,
-          que contém {legacyImport.current.state.entries.length} lançamentos.
-          <div className="ledger-inline">
-            <Button color="orange" disabled={busy} onClick={() => void run(async () => {
-              const { current, state } = legacyImport;
-              await serverPersistence(current, user.id).save(state, current.snapshot);
-              setLegacyImport(null);
-              await refresh();
-            })}>Confirmar importação legada</Button>
-            <Button variant="subtle" onClick={() => setLegacyImport(null)}>Cancelar</Button>
-          </div>
-        </Alert>}
-      </div></details>
-    </section>
-    {error && <Alert color="red" role="alert">{error}</Alert>}
-    <AccountPanel user={user} onLogout={onLogout} />
-  </div>;
-}
-
-function ManualBalance({ account, write }: { account: Instrument; write: Write }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const element = event.currentTarget;
-    const value = String(new FormData(element).get("balance") ?? "").trim();
-    const balance = parseMoney(value.replace(/^-/, ""));
-    if (balance === null) { setError("Informe o saldo de hoje."); return; }
-    setBusy(true);
-    setError("");
-    try {
-      await write(`/ledger/instruments/${encodeURIComponent(account.id)}/balance`, "PUT", { balance: value.startsWith("-") ? -balance : balance });
-      element.reset();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Não foi possível atualizar.");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <details>
-    <summary>Atualizar saldo de {account.name}</summary>
-    <form className="ledger-form" onSubmit={(event) => void save(event)}>
-      <TextInput label="Saldo atual (R$)" name="balance" inputMode="decimal" required />
-      {error && <Alert color="red" role="alert">{error}</Alert>}
-      <Button variant="light" type="submit" loading={busy}>Confirmar saldo de agora</Button>
-    </form>
-  </details>;
-}
-
-function LegacyLink({ instrument, options, write }: { instrument: Instrument; options: Instrument[]; write: Write }) {
-  const [selection, setSelection] = useState<string | undefined>();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const value = selection ?? instrument.replacementId ?? "";
-  if (!options.length) return null;
-  async function save() {
-    setBusy(true);
-    setError("");
-    try {
-      await write(`/ledger/instruments/${instrument.id}/legacy-link`, "PUT", { replacement: value || null });
-      setSelection(undefined);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Não foi possível vincular.");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <details>
-    <summary>Vincular {instrument.name.toLocaleLowerCase("pt-BR")}</summary>
-    <div className="ledger-form">
-      <p>Escolha um destino somente se os registros legados pertencem a ele. A origem continua preservada no histórico.</p>
-      <NativeSelect label="Destino dos registros legados" value={value} onChange={(event) => setSelection(event.currentTarget.value)}
-        data={[{ value: "", label: "Manter controle separado" }, ...instrumentOptions(options)]} />
-      <Button variant="light" disabled={value === (instrument.replacementId ?? "")} loading={busy} onClick={() => void save()}>Confirmar vínculo</Button>
-      {error && <Alert color="red" role="alert">{error}</Alert>}
-    </div>
-  </details>;
 }
